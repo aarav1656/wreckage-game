@@ -14,6 +14,7 @@ const statsEl = document.getElementById("stats");
 const cta = document.getElementById("cta");
 const streakEl = document.getElementById("streak");
 const chargesLine = document.getElementById("charges-line");
+const challengeEl = document.getElementById("challenge");
 
 cta?.addEventListener("click", (e: MouseEvent) => {
   requestExpandedMode(e, "game");
@@ -119,6 +120,10 @@ async function init(): Promise<void> {
       chargesLine.textContent = "3 CHARGES · DROP IT INSIDE THE LINE";
     }
 
+    if (challengeEl) {
+      challengeEl.textContent = "3 CHARGES. ONE FOOTPRINT.";
+    }
+
     const flame = flameForStreak(data.streak);
     if (streakEl) {
       if (data.streak > 0) {
@@ -132,6 +137,9 @@ async function init(): Promise<void> {
     if (statsEl) {
       statsEl.textContent = `Best: ${data.bestAccuracyEver}%  ·  ${data.attemptsToday} detonations today`;
     }
+
+    // FOMO challenge line from daily leaderboard when enough ranked players exist
+    void hydrateChallengeLine();
   } catch (err) {
     console.error("[splash] init failed:", err);
     if (teaserEl) {
@@ -140,6 +148,33 @@ async function init(): Promise<void> {
     if (chargesLine) {
       chargesLine.textContent = "3 CHARGES · DROP IT INSIDE THE LINE";
     }
+    if (challengeEl) {
+      challengeEl.textContent = "3 CHARGES. ONE FOOTPRINT.";
+    }
+  }
+}
+
+async function hydrateChallengeLine(): Promise<void> {
+  if (!challengeEl) return;
+  try {
+    const lb = await api.leaderboard("daily");
+    const top = lb.top ?? [];
+    if (top.length < 5) {
+      challengeEl.textContent = "3 CHARGES. ONE FOOTPRINT.";
+      return;
+    }
+    const cracked = top.filter((r) => r.accuracy >= 80).length;
+    const pct = Math.round((cracked / top.length) * 100);
+    // Keep FOMO even when many crack it: show the hard side of the stat
+    if (pct <= 40) {
+      challengeEl.textContent = `Only ${pct}% of players cracked 80% today`;
+    } else {
+      const missPct = Math.max(1, 100 - pct);
+      challengeEl.textContent = `${missPct}% still can't crack 80%. Can you?`;
+    }
+  } catch (err) {
+    console.error("[splash] leaderboard challenge line failed:", err);
+    challengeEl.textContent = "3 CHARGES. ONE FOOTPRINT.";
   }
 }
 

@@ -8,7 +8,13 @@
 import { buildBuilding, buildingSilhouetteOutline, shapeHint } from "../src/shared/buildingGen";
 import { computeAccuracy, footprintContains, validateSnapshot } from "../src/shared/scoring";
 import { fitReplayToBudget, packedSize, unpackReplay } from "../src/shared/replayCodec";
-import { BODY_BUDGET_MAX, FIXED_DT_MS, MAX_REPLAY_BYTES } from "../src/shared/constants";
+import {
+  assignCollapseStyle,
+  chargeSpreadPx,
+  viralShareLine,
+} from "../src/shared/collapseStyle";
+import { inventProGhostCharges } from "../src/shared/proGhost";
+import { BODY_BUDGET_MAX, FIXED_DT_MS, MAX_CHARGES, MAX_REPLAY_BYTES } from "../src/shared/constants";
 import type { BodySnapshot, ReplayKeyframe } from "../src/shared/types";
 
 let passed = 0;
@@ -195,6 +201,88 @@ assert(packedSize(lightPacked) < size, "a mostly-static replay packs smaller tha
 
 section("physics constants sanity");
 assert(Math.abs(FIXED_DT_MS - 1000 / 60) < 1e-9, "FIXED_DT_MS equals 1000/60");
+
+// ---------------------------------------------------------------------------
+// 5. Viral helpers: collapse styles + pro ghost (client-only flavor, pure)
+// ---------------------------------------------------------------------------
+
+section("collapseStyle + proGhost");
+
+const spaghetti = assignCollapseStyle({
+  accuracy: 12,
+  settleMs: 5000,
+  charges: [
+    { x: 100, y: 200 },
+    { x: 120, y: 220 },
+  ],
+});
+assert(spaghetti.id === "SPAGHETTI_STRUCTURE", `low accuracy -> SPAGHETTI STRUCTURE, got ${spaghetti.title}`);
+
+const annihilation = assignCollapseStyle({
+  accuracy: 94,
+  settleMs: 4000,
+  charges: [
+    { x: 100, y: 200 },
+    { x: 250, y: 300 },
+  ],
+});
+assert(annihilation.id === "TOTAL_ANNIHILATION", `94% accuracy -> TOTAL ANNIHILATION, got ${annihilation.title}`);
+
+const surgical = assignCollapseStyle({
+  accuracy: 84,
+  settleMs: 4200,
+  charges: [
+    { x: 200, y: 300 },
+    { x: 220, y: 310 },
+    { x: 210, y: 290 },
+  ],
+});
+assert(surgical.id === "SURGICAL_STRIKE", `tight high accuracy -> SURGICAL STRIKE, got ${surgical.title}`);
+
+const rampage = assignCollapseStyle({
+  accuracy: 55,
+  settleMs: 1800,
+  charges: [
+    { x: 80, y: 200 },
+    { x: 300, y: 400 },
+  ],
+});
+assert(rampage.id === "RAMPAGE", `fast settle -> RAMPAGE, got ${rampage.title}`);
+
+const controlled = assignCollapseStyle({
+  accuracy: 62,
+  settleMs: 4000,
+  charges: [
+    { x: 150, y: 250 },
+    { x: 200, y: 260 },
+  ],
+});
+assert(controlled.id === "CONTROLLED_DEMOLITION", `mid accuracy moderate settle -> CONTROLLED DEMOLITION, got ${controlled.title}`);
+
+const spread = chargeSpreadPx([
+  { x: 0, y: 0 },
+  { x: 30, y: 40 },
+]);
+assert(Math.abs(spread - 50) < 1e-9, `chargeSpreadPx of 3-4-5 triangle = 50, got ${spread}`);
+assert(chargeSpreadPx([{ x: 1, y: 1 }]) === 0, "single charge has zero spread");
+
+const share = viralShareLine({ style: surgical, accuracy: 87, rank: 12, date: "2026-07-15" });
+assert(share.includes("SURGICAL STRIKE"), "viral share includes style title");
+assert(share.includes("87%"), "viral share includes accuracy");
+assert(share.includes("#12"), "viral share includes rank");
+assert(share.includes("Can you drop the building cleaner?"), "viral share ends with challenge CTA");
+
+const ghostsA = inventProGhostCharges(building);
+const ghostsB = inventProGhostCharges(building);
+assert(ghostsA.length >= 1 && ghostsA.length <= MAX_CHARGES, `pro ghost count in 1..${MAX_CHARGES}, got ${ghostsA.length}`);
+assert(JSON.stringify(ghostsA) === JSON.stringify(ghostsB), "pro ghost placements are deterministic for same building");
+const otherBuilding = buildBuilding("2026-01-15");
+const ghostsOther = inventProGhostCharges(otherBuilding);
+// different seed days almost always differ; allow rare collision but check bounds
+assert(
+  ghostsOther.every((c) => c.x >= 12 && c.x <= otherBuilding.worldW - 12 && c.y >= 12),
+  "pro ghost charges stay inside world bounds"
+);
 
 // ---------------------------------------------------------------------------
 

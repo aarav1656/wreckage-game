@@ -4,6 +4,8 @@
  */
 import * as Phaser from "phaser";
 import type { Building } from "../../shared/types";
+import { inventProGhostCharges } from "../../shared/proGhost";
+import { CHARGE_RADIUS, MAX_CHARGES } from "../../shared/constants";
 import { addArtChrome, drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
 import type { ChargePlacementData } from "./ChargePlacement";
 
@@ -33,6 +35,7 @@ export class BuildingReveal extends Phaser.Scene {
     addArtChrome(this);
     const outline = drawFootprintOutline(this, b);
     pulse(this, outline);
+    this.drawProGhostPreview(b);
 
     // Start pulled back, then slowly zoom in on the silhouette for 0.6s
     const cam = this.cameras.main;
@@ -102,5 +105,39 @@ export class BuildingReveal extends Phaser.Scene {
     this.cameras.main.setZoom(1);
     const data: ChargePlacementData = { building: this.building };
     this.scene.start("ChargePlacement", data);
+  }
+
+  /** Soft ghost of today's pro-hint charges during the silhouette reveal. */
+  private drawProGhostPreview(b: Building): void {
+    const ghosts = inventProGhostCharges(b, MAX_CHARGES);
+    if (ghosts.length === 0) return;
+    const g = this.add.graphics().setDepth(6).setAlpha(0.35);
+    for (const c of ghosts) {
+      g.lineStyle(1, 0x9fe8fb, 0.5);
+      g.strokeCircle(c.x, c.y, CHARGE_RADIUS * 0.35);
+      g.fillStyle(0x5fd4f0, 0.15);
+      g.fillCircle(c.x, c.y, 3);
+    }
+    if (ghosts.length >= 2) {
+      g.lineStyle(1, 0x5fd4f0, 0.3);
+      g.beginPath();
+      ghosts.forEach((c, i) => {
+        if (i === 0) g.moveTo(c.x, c.y);
+        else g.lineTo(c.x, c.y);
+      });
+      g.strokePath();
+    }
+    const anchor = ghosts[0]!;
+    this.add
+      .text(anchor.x, anchor.y - 18, "PRO HINT", {
+        fontSize: "9px",
+        color: "#9fe8fb",
+        fontFamily: "monospace",
+        backgroundColor: "#0a1f3399",
+        padding: { x: 4, y: 2 },
+      })
+      .setOrigin(0.5)
+      .setDepth(10)
+      .setAlpha(0.7);
   }
 }

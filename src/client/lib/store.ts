@@ -5,6 +5,7 @@
  * -> ChargePlacement -> Collapse -> Result all need the same `InitResponse`).
  */
 import type { InitResponse } from "../../shared/contract";
+import type { CollapseStyle } from "../../shared/collapseStyle";
 import type { Charge, ReplayKeyframe } from "../../shared/types";
 
 class Store {
@@ -23,11 +24,17 @@ class Store {
     | undefined;
   /** captured during Collapse for the Result scrub bar, without a server round-trip */
   lastKeyframes: ReplayKeyframe[] = [];
+  /** viral collapse style stamp from the latest run */
+  lastCollapseStyle: CollapseStyle | undefined;
+  /** settle duration of last collapse (ms), for share/style re-derive */
+  lastSettleMs = 0;
 
   reset(): void {
     this.charges = [];
     this.lastResult = undefined;
     this.lastKeyframes = [];
+    this.lastCollapseStyle = undefined;
+    this.lastSettleMs = 0;
   }
 }
 

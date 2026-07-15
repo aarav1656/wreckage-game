@@ -139,6 +139,16 @@ body {
   text-transform: uppercase;
 }
 
+.challenge {
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #9fe8fb;
+  text-align: center;
+  text-transform: uppercase;
+  text-shadow: 0 0 10px rgba(95, 212, 240, 0.35);
+}
+
 .streak {
   font-size: 0.85em;
   color: #ffb347;

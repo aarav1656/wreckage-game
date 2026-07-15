@@ -6,6 +6,7 @@
 import * as Phaser from "phaser";
 import type { Building, Charge } from "../../shared/types";
 import { CHARGE_RADIUS, MAX_CHARGES } from "../../shared/constants";
+import { inventProGhostCharges } from "../../shared/proGhost";
 import { addArtChrome, drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
 import { DigitReadout } from "../lib/digits";
 import { store } from "../lib/store";
@@ -57,6 +58,7 @@ export class ChargePlacement extends Phaser.Scene {
     renderStaticBodies(this, b);
     addArtChrome(this);
     pulse(this, drawFootprintOutline(this, b));
+    this.drawProGhostHints();
 
     // unlock audio on first touch anywhere
     this.input.once("pointerdown", () => unlockSfx());
@@ -68,7 +70,7 @@ export class ChargePlacement extends Phaser.Scene {
       .setDepth(30);
 
     this.add
-      .text(this.scale.width / 2, 38, "DROP IT INSIDE THE LINE", {
+      .text(this.scale.width / 2, 38, "DROP IT INSIDE THE LINE · BEAT THE PRO HINT", {
         fontSize: "10px",
         color: "#6a8fa6",
         fontFamily: "monospace",
@@ -246,6 +248,65 @@ export class ChargePlacement extends Phaser.Scene {
 
   private isOverHud(p: Phaser.Input.Pointer): boolean {
     return p.y > this.scale.height - 110 || p.y < 70;
+  }
+
+  /**
+   * Translucent ghost outline of a deterministic "pro" charge placement.
+   * Visual-only skill guide (labeled PRO HINT, not a real player).
+   */
+  private drawProGhostHints(): void {
+    const ghosts = inventProGhostCharges(this.building, MAX_CHARGES);
+    if (ghosts.length === 0) return;
+
+    const g = this.add.graphics().setDepth(7);
+    for (const c of ghosts) {
+      // dashed ring + dim reticle
+      g.lineStyle(1.5, 0x9fe8fb, 0.28);
+      g.strokeCircle(c.x, c.y, CHARGE_RADIUS * 0.42);
+      g.lineStyle(1, 0x5fd4f0, 0.18);
+      g.strokeCircle(c.x, c.y, 10);
+      g.fillStyle(0x5fd4f0, 0.12);
+      g.fillCircle(c.x, c.y, 4);
+      // crosshair ticks
+      g.lineStyle(1, 0x9fe8fb, 0.35);
+      g.lineBetween(c.x - 14, c.y, c.x - 6, c.y);
+      g.lineBetween(c.x + 6, c.y, c.x + 14, c.y);
+      g.lineBetween(c.x, c.y - 14, c.x, c.y - 6);
+      g.lineBetween(c.x, c.y + 6, c.x, c.y + 14);
+    }
+
+    // connector ghost line through pro positions (placement path silhouette)
+    if (ghosts.length >= 2) {
+      g.lineStyle(1, 0x5fd4f0, 0.2);
+      g.beginPath();
+      ghosts.forEach((c, i) => {
+        if (i === 0) g.moveTo(c.x, c.y);
+        else g.lineTo(c.x, c.y);
+      });
+      g.strokePath();
+    }
+
+    const first = ghosts[0]!;
+    const label = this.add
+      .text(first.x, first.y - 22, "PRO HINT", {
+        fontSize: "9px",
+        color: "#9fe8fb",
+        fontFamily: "monospace",
+        backgroundColor: "#0a1f3399",
+        padding: { x: 4, y: 2 },
+      })
+      .setOrigin(0.5)
+      .setDepth(11)
+      .setAlpha(0.75);
+
+    this.tweens.add({
+      targets: [g, label],
+      alpha: 0.45,
+      duration: 1100,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+    });
   }
 
   private clampToWorld(x: number, y: number): { x: number; y: number } {

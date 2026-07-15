@@ -22,6 +22,8 @@ import {
   VELOCITY_ITERATIONS,
 } from "../../shared/constants";
 import { fitReplayToBudget, unpackReplay } from "../../shared/replayCodec";
+import { computeAccuracy } from "../../shared/scoring";
+import { assignCollapseStyle, type CollapseStyle } from "../../shared/collapseStyle";
 import type { DetonateRequestBody } from "../../shared/contract";
 import { api } from "../lib/net";
 import { store } from "../lib/store";
@@ -96,7 +98,28 @@ function constraintSpan(c: MatterJS.ConstraintType): number {
   return Math.hypot(bx - ax, by - ay);
 }
 
-const COMBO_LABELS = ["CHAIN REACTION", "TOTAL WRECK", "STRUCTURAL FAIL", "FLOOR DROP", "DEMOLITION"];
+/** Escalating combo chain: rarity colors + TOTAL WRECK screen flash. */
+const COMBO_TIERS: ReadonlyArray<{
+  label: string;
+  color: string;
+  stroke: string;
+  fontSize: string;
+  flash: boolean;
+  flashColor: [number, number, number];
+}> = [
+  { label: "FLOOR DROP", color: "#9fe8fb", stroke: "#061420", fontSize: "16px", flash: false, flashColor: [0, 0, 0] },
+  { label: "CHAIN REACTION", color: "#5fd4f0", stroke: "#061420", fontSize: "17px", flash: false, flashColor: [0, 0, 0] },
+  { label: "STRUCTURAL FAIL", color: "#ffb347", stroke: "#1a0a00", fontSize: "18px", flash: false, flashColor: [0, 0, 0] },
+  { label: "DEMOLITION", color: "#e67e22", stroke: "#1a0800", fontSize: "20px", flash: false, flashColor: [0, 0, 0] },
+  {
+    label: "TOTAL WRECK",
+    color: "#ff4d6d",
+    stroke: "#2a0010",
+    fontSize: "22px",
+    flash: true,
+    flashColor: [255, 60, 90],
+  },
+];
 
 export class Collapse extends Phaser.Scene {
   private building!: Building;
@@ -490,27 +513,34 @@ export class Collapse extends Phaser.Scene {
   }
 
   private spawnComboText(x: number, y: number): void {
-    const label = COMBO_LABELS[this.comboIndex % COMBO_LABELS.length] ?? "TOTAL WRECK";
+    const tier = COMBO_TIERS[Math.min(this.comboIndex, COMBO_TIERS.length - 1)] ?? COMBO_TIERS[COMBO_TIERS.length - 1]!;
     this.comboIndex += 1;
     sfxComboPop();
+
+    if (tier.flash) {
+      const [fr, fg, fb] = tier.flashColor;
+      this.cameras.main.flash(140, fr, fg, fb, false);
+      this.cameras.main.shake(120, 0.012);
+    }
+
     const t = this.add
-      .text(x, y - 20, label, {
-        fontSize: "18px",
-        color: "#ffb347",
+      .text(x, y - 20, tier.label, {
+        fontSize: tier.fontSize,
+        color: tier.color,
         fontFamily: "monospace",
         fontStyle: "bold",
-        stroke: "#061420",
+        stroke: tier.stroke,
         strokeThickness: 4,
       })
       .setOrigin(0.5)
       .setDepth(55)
-      .setScale(0.4)
+      .setScale(0.35)
       .setAlpha(0);
     this.tweens.add({
       targets: t,
       y: y - 70,
       alpha: 1,
-      scale: 1.15,
+      scale: tier.flash ? 1.35 : 1.15,
       duration: 280,
       ease: "Back.out",
       onComplete: () => {
@@ -518,12 +548,76 @@ export class Collapse extends Phaser.Scene {
           targets: t,
           alpha: 0,
           y: y - 100,
-          duration: 500,
+          duration: tier.flash ? 650 : 500,
           delay: 200,
           onComplete: () => t.destroy(),
         });
       },
     });
+  }
+
+  /** Giant style stamp at settle: clip-ready title card over the rubble. */
+  private showStyleStamp(style: CollapseStyle): void {
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const cx = w / 2;
+    const cy = h / 2 - 10;
+
+    const plate = this.add
+      .rectangle(cx, cy, w * 0.92, 88, 0x061420, 0.78)
+      .setScrollFactor(0)
+      .setDepth(90)
+      .setStrokeStyle(2, style.tint, 0.95)
+      .setAlpha(0)
+      .setScale(0.6);
+
+    const stamp = this.add
+      .text(cx, cy - 6, style.title, {
+        fontSize: style.title.length > 18 ? "22px" : "28px",
+        color: style.color,
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        stroke: "#061420",
+        strokeThickness: 6,
+        align: "center",
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(91)
+      .setAngle(-6)
+      .setScale(0.2)
+      .setAlpha(0);
+
+    const sub = this.add
+      .text(cx, cy + 26, style.tagline.toUpperCase(), {
+        fontSize: "11px",
+        color: "#9fe8fb",
+        fontFamily: "monospace",
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(91)
+      .setAlpha(0);
+
+    this.tweens.add({
+      targets: plate,
+      alpha: 1,
+      scale: 1,
+      duration: 220,
+      ease: "Back.out",
+    });
+    this.tweens.add({
+      targets: stamp,
+      alpha: 1,
+      scale: 1.08,
+      duration: 320,
+      ease: "Back.out",
+      onComplete: () => {
+        this.tweens.add({ targets: stamp, scale: 1, duration: 120 });
+      },
+    });
+    this.tweens.add({ targets: sub, alpha: 0.95, duration: 200, delay: 180 });
+    this.cameras.main.flash(90, 255, 240, 200, false);
   }
 
   private startDetonation(): void {
@@ -1086,11 +1180,22 @@ export class Collapse extends Phaser.Scene {
     const ticksElapsed = Math.round(this.elapsedMs / FIXED_DT_MS);
     const packed = fitReplayToBudget(this.building, this.keyframes);
     store.lastKeyframes = unpackReplay(this.building, packed);
+    store.lastSettleMs = this.elapsedMs;
+
+    // Local accuracy for style stamp (server remains authoritative for rank/score)
+    const localAccuracy = computeAccuracy(this.building, finalSnapshot);
+    let style = assignCollapseStyle({
+      accuracy: localAccuracy,
+      settleMs: this.elapsedMs,
+      charges: this.charges,
+    });
+    store.lastCollapseStyle = style;
+    this.showStyleStamp(style);
 
     const init = store.init;
     if (!init) {
       toast("Session data lost. Returning to leaderboard.");
-      this.scene.start("Leaderboard", {});
+      this.time.delayedCall(900, () => this.scene.start("Leaderboard", {}));
       return;
     }
 
@@ -1105,13 +1210,23 @@ export class Collapse extends Phaser.Scene {
     try {
       const res = await api.detonate(body);
       store.lastResult = res;
+      // Re-stamp with server accuracy if it differs (rare, anti-cheat edge)
+      style = assignCollapseStyle({
+        accuracy: res.accuracy,
+        settleMs: this.elapsedMs,
+        charges: this.charges,
+      });
+      store.lastCollapseStyle = style;
     } catch (err) {
       console.error("[Collapse] detonate failed:", err);
       toast("Could not submit your result. Showing local estimate.");
       store.lastResult = undefined;
     }
 
-    const data: ResultData = { fromHistory: false };
-    this.scene.start("Result", data);
+    // Hold the style stamp long enough to read / clip, then Result
+    this.time.delayedCall(1100, () => {
+      const data: ResultData = { fromHistory: false };
+      this.scene.start("Result", data);
+    });
   }
 }

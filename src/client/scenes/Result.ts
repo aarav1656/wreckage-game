@@ -1,10 +1,16 @@
 /**
  * WRECKAGE — Result scene (spec §3, §14, §15): accuracy count-up, rank pop,
- * BEST COLLAPSE banner, share/brag CTA, dramatic tomorrow silhouette teaser.
+ * collapse style stamp, hero-moment replay tease, viral share/brag CTA,
+ * dramatic tomorrow silhouette teaser.
  */
 import * as Phaser from "phaser";
 import type { Building, ReplayKeyframe } from "../../shared/types";
 import { unpackReplay } from "../../shared/replayCodec";
+import {
+  assignCollapseStyle,
+  viralShareLine,
+  type CollapseStyle,
+} from "../../shared/collapseStyle";
 import { ReplayPlayer } from "../lib/replayPlayer";
 import { renderBackdrop, drawFootprintOutline } from "../lib/buildingView";
 import { ensureChipTexture } from "../lib/textures";
@@ -19,6 +25,9 @@ export type ResultData = {
   fromHistory: boolean;
 };
 
+const HERO_WINDOW_MS = 1500;
+const HERO_PLAYBACK_RATE = 1.75;
+
 export class Result extends Phaser.Scene {
   private building!: Building;
   private player!: ReplayPlayer;
@@ -30,6 +39,13 @@ export class Result extends Phaser.Scene {
   private scrubTrackW = 0;
   private scrubHandle!: Phaser.GameObjects.Arc;
   private scrubFill!: Phaser.GameObjects.Rectangle;
+  private style!: CollapseStyle;
+  private heroMode = false;
+  private heroEndMs = 0;
+  private heroStartMs = 0;
+  private letterboxTop!: Phaser.GameObjects.Rectangle;
+  private letterboxBottom!: Phaser.GameObjects.Rectangle;
+  private watchAgainBtn!: Phaser.GameObjects.Text;
 
   constructor() {
     super("Result");
@@ -39,6 +55,8 @@ export class Result extends Phaser.Scene {
     this.sprites.clear();
     this.playheadMs = 0;
     this.playing = true;
+    this.heroMode = false;
+    this.scrubbing = false;
 
     let accuracy: number;
     let rank: number;
@@ -77,6 +95,15 @@ export class Result extends Phaser.Scene {
       rank = store.lastResult?.rank ?? 0;
     }
 
+    this.style =
+      store.lastCollapseStyle ??
+      assignCollapseStyle({
+        accuracy,
+        settleMs: store.lastSettleMs || 3500,
+        charges: store.charges,
+      });
+    store.lastCollapseStyle = this.style;
+
     this.player = new ReplayPlayer(keyframes.length > 0 ? keyframes : this.fallbackFrames());
 
     renderBackdrop(this, this.building);
@@ -87,11 +114,13 @@ export class Result extends Phaser.Scene {
       this.sprites.set(b.id, img);
     }
     this.fitCamera();
+    this.buildLetterbox();
 
     this.input.once("pointerdown", () => unlockSfx());
     this.buildHud(accuracy, rank);
     this.buildScrubBar();
     this.buildTeaserPanel();
+    this.startHeroMoment();
   }
 
   private async safeInit() {
@@ -115,11 +144,95 @@ export class Result extends Phaser.Scene {
     cam.centerOn(this.building.worldW / 2, this.building.worldH / 2 - 20);
   }
 
+  private buildLetterbox(): void {
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const barH = 38;
+    this.letterboxTop = this.add
+      .rectangle(w / 2, barH / 2, w + 4, barH, 0x000000, 0)
+      .setScrollFactor(0)
+      .setDepth(70);
+    this.letterboxBottom = this.add
+      .rectangle(w / 2, h - barH / 2, w + 4, barH, 0x000000, 0)
+      .setScrollFactor(0)
+      .setDepth(70);
+  }
+
+  private setLetterbox(alpha: number, animate = true): void {
+    if (animate) {
+      this.tweens.add({
+        targets: [this.letterboxTop, this.letterboxBottom],
+        alpha,
+        duration: 220,
+        ease: "Sine.easeOut",
+      });
+    } else {
+      this.letterboxTop.setAlpha(alpha);
+      this.letterboxBottom.setAlpha(alpha);
+    }
+  }
+
+  /**
+   * Auto-play a ~1.5s "hero moment" (middle collapse slice, sped up) with
+   * cinematic letterbox. Ends into normal scrub playback paused at end.
+   */
+  private startHeroMoment(): void {
+    const dur = this.player.durationMs;
+    if (dur < 400) {
+      this.heroMode = false;
+      this.playing = true;
+      this.playheadMs = 0;
+      this.setLetterbox(0, false);
+      return;
+    }
+
+    // Prefer middle of the violent window; fallback to early blast
+    const window = Math.min(HERO_WINDOW_MS * HERO_PLAYBACK_RATE, dur * 0.55);
+    const mid = dur * 0.38;
+    this.heroStartMs = Phaser.Math.Clamp(mid - window * 0.35, 0, Math.max(0, dur - window));
+    this.heroEndMs = Math.min(dur, this.heroStartMs + window);
+    this.playheadMs = this.heroStartMs;
+    this.heroMode = true;
+    this.playing = true;
+    this.setLetterbox(0.92, true);
+
+    const heroLabel = this.add
+      .text(this.scale.width / 2, 22, "HERO MOMENT", {
+        fontSize: "11px",
+        color: "#f0c14a",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        backgroundColor: "#1a1200",
+        padding: { x: 8, y: 3 },
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(72)
+      .setAlpha(0);
+    this.tweens.add({ targets: heroLabel, alpha: 1, duration: 180 });
+    this.time.delayedCall(HERO_WINDOW_MS + 200, () => {
+      this.tweens.add({
+        targets: heroLabel,
+        alpha: 0,
+        duration: 200,
+        onComplete: () => heroLabel.destroy(),
+      });
+    });
+  }
+
+  private endHeroMoment(): void {
+    if (!this.heroMode) return;
+    this.heroMode = false;
+    this.playing = false;
+    this.playheadMs = this.player.durationMs;
+    this.setLetterbox(0, true);
+    this.applyPlayhead();
+  }
+
   private isPersonalBest(accuracy: number): boolean {
     const init = store.init;
     const serverBest = store.lastResult?.bestAccuracyEver ?? init?.bestAccuracyEver ?? 0;
     const prevBest = init?.myAccuracy ?? 0;
-    // personal best if this run matches/exceeds all-time best and is a fresh detonation result
     if (store.lastResult && accuracy > 0 && accuracy >= serverBest) return true;
     if (store.lastResult && accuracy > prevBest && accuracy > 0) return true;
     return false;
@@ -142,7 +255,6 @@ export class Result extends Phaser.Scene {
         accReadout.setText(`${v}%`);
       },
       onComplete: () => {
-        // final punch on the number
         this.tweens.add({
           targets: accReadout,
           scale: 1.12,
@@ -175,7 +287,37 @@ export class Result extends Phaser.Scene {
     const isBest = this.isPersonalBest(accuracy);
     const isTop10 = rank > 0 && rank <= 10;
 
-    // fanfare after count-up
+    // Style stamp (giant, angled)
+    const styleY = 78;
+    const styleStamp = this.add
+      .text(w / 2, styleY, this.style.title, {
+        fontSize: this.style.title.length > 18 ? "13px" : "15px",
+        color: this.style.color,
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        stroke: "#061420",
+        strokeThickness: 4,
+        backgroundColor: "#0a1f33cc",
+        padding: { x: 10, y: 4 },
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(63)
+      .setAngle(-5)
+      .setScale(0.3)
+      .setAlpha(0);
+    this.tweens.add({
+      targets: styleStamp,
+      scale: 1.08,
+      alpha: 1,
+      duration: 380,
+      delay: 350,
+      ease: "Back.out",
+      onComplete: () => {
+        this.tweens.add({ targets: styleStamp, scale: 1, duration: 120 });
+      },
+    });
+
     this.time.delayedCall(Math.min(900, countDur * 0.7), () => {
       unlockSfx();
       if (isTop10) sfxResultFanfare("top10");
@@ -183,15 +325,16 @@ export class Result extends Phaser.Scene {
       else sfxResultFanfare("ok");
     });
 
+    let bannerY = 100;
     if (isBest) {
       const bestBanner = this.add
-        .text(w / 2, 98, "★ BEST COLLAPSE ★", {
-          fontSize: "15px",
+        .text(w / 2, bannerY, "★ BEST COLLAPSE ★", {
+          fontSize: "14px",
           color: "#f0c14a",
           fontFamily: "monospace",
           fontStyle: "bold",
           backgroundColor: "#3a2a0a",
-          padding: { x: 12, y: 5 },
+          padding: { x: 12, y: 4 },
         })
         .setOrigin(0.5)
         .setScrollFactor(0)
@@ -200,7 +343,7 @@ export class Result extends Phaser.Scene {
         .setAlpha(0);
       this.tweens.add({
         targets: bestBanner,
-        scale: 1.15,
+        scale: 1.12,
         alpha: 1,
         duration: 420,
         delay: 700,
@@ -209,15 +352,16 @@ export class Result extends Phaser.Scene {
           this.tweens.add({ targets: bestBanner, scale: 1, duration: 140, yoyo: true, repeat: 2 });
         },
       });
+      bannerY = 122;
     } else if (isTop10) {
       const banner = this.add
-        .text(w / 2, 98, "TOP 10 TODAY", {
-          fontSize: "16px",
+        .text(w / 2, bannerY, "TOP 10 TODAY", {
+          fontSize: "14px",
           color: "#f0c14a",
           fontFamily: "monospace",
           fontStyle: "bold",
           backgroundColor: "#3a2a0a",
-          padding: { x: 14, y: 5 },
+          padding: { x: 14, y: 4 },
         })
         .setOrigin(0.5)
         .setScrollFactor(0)
@@ -226,7 +370,7 @@ export class Result extends Phaser.Scene {
         .setAlpha(0);
       this.tweens.add({
         targets: banner,
-        scale: 1.12,
+        scale: 1.1,
         alpha: 1,
         duration: 420,
         delay: 780,
@@ -241,10 +385,10 @@ export class Result extends Phaser.Scene {
           });
         },
       });
+      bannerY = 122;
     }
 
-    // Big share CTA
-    const shareY = isBest || isTop10 ? 128 : 76;
+    const shareY = bannerY + (isBest || isTop10 ? 6 : 8);
     const shareBtn = this.add
       .text(w / 2, shareY, "▸ SHARE YOUR WRECK ◂", {
         fontSize: "14px",
@@ -305,10 +449,13 @@ export class Result extends Phaser.Scene {
   }
 
   private bragLine(accuracy: number, rank: number): string {
-    const date = store.init?.date ?? "today";
-    const rankBit = rank > 0 ? ` Rank #${rank}.` : "";
-    const bestBit = this.isPersonalBest(accuracy) ? " Personal best." : "";
-    return `I dropped today's WRECKAGE tower at ${accuracy}% accuracy.${rankBit}${bestBit} Beat my collapse · ${date}`;
+    const date = store.init?.date;
+    return viralShareLine({
+      style: this.style,
+      accuracy,
+      rank,
+      ...(date ? { date } : {}),
+    });
   }
 
   private async copyBrag(accuracy: number, rank: number): Promise<void> {
@@ -316,9 +463,8 @@ export class Result extends Phaser.Scene {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(line);
-        toast("Brag line copied. Paste it anywhere.");
+        toast("Copied. Paste it in the comments.");
       } else {
-        // fallback for restricted iframes
         const ta = document.createElement("textarea");
         ta.value = line;
         ta.style.position = "fixed";
@@ -337,15 +483,13 @@ export class Result extends Phaser.Scene {
 
   private async share(accuracy: number, rank: number): Promise<void> {
     const init = store.init;
-    // always offer the brag copy as primary share loop in restricted clients
     await this.copyBrag(accuracy, rank);
     if (!init) return;
     try {
       await api.share({ date: init.date, replayId: `${init.date}:${init.username}`, accuracy });
-      toast("Posted your replay to the comments.");
+      toast("Posted your wreck to the comments.");
     } catch (err) {
       console.error("[Result] share failed:", err);
-      // brag already copied; soft fail
       toast("Brag copied. Comment post unavailable right now.");
     }
   }
@@ -369,6 +513,8 @@ export class Result extends Phaser.Scene {
     this.scrubHandle.on("dragstart", () => {
       this.scrubbing = true;
       this.playing = false;
+      this.heroMode = false;
+      this.setLetterbox(0, true);
     });
     this.scrubHandle.on("drag", (_p: Phaser.Input.Pointer, dragX: number) => {
       const clamped = Phaser.Math.Clamp(dragX, this.scrubTrackX, this.scrubTrackX + this.scrubTrackW);
@@ -385,6 +531,36 @@ export class Result extends Phaser.Scene {
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(60);
+
+    this.watchAgainBtn = this.add
+      .text(24, y - 18, "▶ WATCH AGAIN", {
+        fontSize: "11px",
+        color: "#0a1f33",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        backgroundColor: "#ffb347",
+        padding: { x: 8, y: 4 },
+      })
+      .setOrigin(0, 0.5)
+      .setScrollFactor(0)
+      .setDepth(62)
+      .setInteractive({ useHandCursor: true })
+      .setAlpha(0.95);
+    this.watchAgainBtn.on("pointerup", () => this.watchAgain());
+    this.tweens.add({
+      targets: this.watchAgainBtn,
+      scale: 1.05,
+      duration: 650,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+      delay: 1600,
+    });
+  }
+
+  private watchAgain(): void {
+    unlockSfx();
+    this.startHeroMoment();
   }
 
   private buildTeaserPanel(): void {
@@ -409,7 +585,6 @@ export class Result extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(60);
 
-    // mystery building outline from teaser polygon, scaled into panel
     const outline = teaser.outline;
     if (outline.length >= 3) {
       let minX = Infinity;
@@ -430,7 +605,6 @@ export class Result extends Phaser.Scene {
       const ox = w - 56;
       const oy = y + 6;
       const g = this.add.graphics().setScrollFactor(0).setDepth(59);
-      // glow fill
       g.fillStyle(COLORS.cyan, 0.12);
       g.lineStyle(2, COLORS.cyanBright, 0.85);
       g.beginPath();
@@ -443,10 +617,8 @@ export class Result extends Phaser.Scene {
       g.closePath();
       g.fillPath();
       g.strokePath();
-      // dashed outer mystery frame
       g.lineStyle(1, COLORS.cyan, 0.4);
       g.strokeRect(ox - boxW / 2 - 4, oy - boxH / 2 - 4, boxW + 8, boxH + 8);
-      // subtle pulse
       this.tweens.add({
         targets: g,
         alpha: 0.55,
@@ -494,8 +666,13 @@ export class Result extends Phaser.Scene {
   override update(_time: number, delta: number): void {
     if (!this.player) return;
     if (this.playing && !this.scrubbing) {
-      this.playheadMs += delta;
-      if (this.playheadMs >= this.player.durationMs) {
+      const rate = this.heroMode ? HERO_PLAYBACK_RATE : 1;
+      this.playheadMs += delta * rate;
+      if (this.heroMode) {
+        if (this.playheadMs >= this.heroEndMs) {
+          this.endHeroMoment();
+        }
+      } else if (this.playheadMs >= this.player.durationMs) {
         this.playheadMs = this.player.durationMs;
         this.playing = false;
       }
