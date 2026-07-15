@@ -59,7 +59,7 @@ export function ensureChipTexture(scene: Phaser.Scene, kind: "floor" | "column",
 }
 
 export function buildTextures(scene: Phaser.Scene): void {
-  // ---- backdrop: navy blueprint with cyan grid ----
+  // ---- solid navy blueprint (fallback when art-bg is missing) ----
   bake(scene, "tex-blueprint-bg", 400, 760, (g) => {
     g.fillStyle(COLORS.blueprintBg, 1);
     g.fillRect(0, 0, 400, 760);
@@ -69,6 +69,16 @@ export function buildTextures(scene: Phaser.Scene): void {
     for (let x = 0; x <= 400; x += 20) g.lineBetween(x, 0, x, 760);
     for (let y = 0; y <= 760; y += 20) g.lineBetween(0, y, 400, y);
     g.lineStyle(1, COLORS.gridLineBright, 0.18);
+    for (let x = 0; x <= 400; x += 100) g.lineBetween(x, 0, x, 760);
+    for (let y = 0; y <= 760; y += 100) g.lineBetween(0, y, 400, y);
+  });
+
+  // ---- transparent cyan grid only (overlays rich art-bg) ----
+  bake(scene, "tex-blueprint-grid", 400, 760, (g) => {
+    g.lineStyle(1, COLORS.gridLine, 0.45);
+    for (let x = 0; x <= 400; x += 20) g.lineBetween(x, 0, x, 760);
+    for (let y = 0; y <= 760; y += 20) g.lineBetween(0, y, 400, y);
+    g.lineStyle(1, COLORS.gridLineBright, 0.28);
     for (let x = 0; x <= 400; x += 100) g.lineBetween(x, 0, x, 760);
     for (let y = 0; y <= 760; y += 100) g.lineBetween(0, y, 400, y);
   });

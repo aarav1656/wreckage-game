@@ -4,7 +4,7 @@
  */
 import * as Phaser from "phaser";
 import type { Building } from "../../shared/types";
-import { drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
+import { addArtChrome, drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
 import type { ChargePlacementData } from "./ChargePlacement";
 
 export interface BuildingRevealData {
@@ -30,6 +30,7 @@ export class BuildingReveal extends Phaser.Scene {
 
     renderBackdrop(this, b);
     renderStaticBodies(this, b);
+    addArtChrome(this);
     const outline = drawFootprintOutline(this, b);
     pulse(this, outline);
 

@@ -1,8 +1,7 @@
 /**
- * WRECKAGE — Boot scene (spec §3 scene table): "Loads atlas manifest, sets
- * pixel-art render mode, fixed pipeline config." All art is procedural
- * (built in Preloader), so Boot's job is just render-mode setup before
- * handing off.
+ * WRECKAGE — Boot scene (spec §3 scene table): sets pixel-art render mode
+ * and fixed pipeline config, then hands off to Preloader (which loads the
+ * rich art pack + bakes procedural chip textures).
  */
 import * as Phaser from "phaser";
 

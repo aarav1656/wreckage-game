@@ -26,7 +26,7 @@ import { api } from "../lib/net";
 import { store } from "../lib/store";
 import { toast } from "../lib/ui";
 import { ensureChipTexture } from "../lib/textures";
-import { renderBackdrop } from "../lib/buildingView";
+import { addArtChrome, renderBackdrop } from "../lib/buildingView";
 import {
   sfxBlastBoom,
   sfxComboPop,
@@ -137,6 +137,7 @@ export class Collapse extends Phaser.Scene {
 
     const b = this.building;
     renderBackdrop(this, b);
+    addArtChrome(this);
 
     this.matter.world.engine.positionIterations = POSITION_ITERATIONS;
     this.matter.world.engine.velocityIterations = VELOCITY_ITERATIONS;

@@ -1,8 +1,8 @@
 /**
  * WRECKAGE splash card (spec §11). Static DOM, no Phaser (kept fast per
- * AGENTS.md). The thumbnail is an inline SVG built client-side from the
- * real seeded building's silhouette outline with animated crack lines,
- * streak flame, and charge callout.
+ * AGENTS.md). Industrial blueprint identity: rich bg.jpg cover + logo.png
+ * brand mark, silhouette SVG from today's seeded building with crack lines,
+ * streak flame, and charge callout. No template Snoo.
  */
 import { requestExpandedMode } from "@devvit/web/client";
 import { buildingSilhouetteOutline } from "../shared/buildingGen";
@@ -74,14 +74,19 @@ function renderSilhouette(outline: { x: number; y: number }[], worldW: number, w
       <defs>
         <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#0f2c47"/>
-          <stop offset="100%" stop-color="#0a1f33"/>
+          <stop offset="55%" stop-color="#0a1f33"/>
+          <stop offset="100%" stop-color="#061420"/>
         </linearGradient>
+        <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+          <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1f5c82" stroke-width="0.6" opacity="0.55"/>
+        </pattern>
         <filter id="glow">
           <feGaussianBlur stdDeviation="2.5" result="b"/>
           <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
         </filter>
       </defs>
       <rect x="0" y="0" width="${worldW}" height="${worldH}" fill="url(#sky)" />
+      <rect x="0" y="0" width="${worldW}" height="${worldH}" fill="url(#grid)" />
       <polygon class="building-fill" points="${points}" fill="#5fd4f028" stroke="#5fd4f0" stroke-width="3" filter="url(#glow)" />
       <g class="cracks">${cracks}</g>
     </svg>

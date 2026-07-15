@@ -1,8 +1,7 @@
 /**
- * WRECKAGE — Preloader scene (spec §3 scene table): "Loads texture atlas
- * (building chips, HUD, particles), custom bitmap font." Everything is
- * procedural (spec §12), so "loading" means baking the atlas + hitting
- * GET /api/init, then routing to the right next scene:
+ * WRECKAGE — Preloader scene (spec §3 scene table): loads packed art
+ * (rich backdrop, logo, demolition pieces sheet), bakes procedural chip
+ * textures + digit atlas, then hits GET /api/init and routes:
  *  - a `?replay=date:userId` deep link (spec §14 share links) -> Replay
  *  - already attempted today -> Result (re-showing the stored outcome)
  *  - fresh day -> BuildingReveal
@@ -20,6 +19,17 @@ import type { BuildingRevealData } from "./BuildingReveal";
 export class Preloader extends Phaser.Scene {
   constructor() {
     super("Preloader");
+  }
+
+  preload(): void {
+    // Public assets under apps/wreckage/public/assets/
+    this.load.image("art-bg", "assets/art/bg-rich.png");
+    this.load.image("art-logo", "assets/logo.png");
+    // 3x3 blueprint demolition icons (720x720 -> 240px cells)
+    this.load.spritesheet("art-pieces", "assets/art/pieces-sheet.png", {
+      frameWidth: 240,
+      frameHeight: 240,
+    });
   }
 
   async create(): Promise<void> {
@@ -70,12 +80,20 @@ export class Preloader extends Phaser.Scene {
   private showRetry(): void {
     const w = this.scale.width;
     const h = this.scale.height;
-    this.add.rectangle(w / 2, h / 2, w, h, 0x0a1f33, 1);
+    if (this.textures.exists("art-bg")) {
+      this.add.image(w / 2, h / 2, "art-bg").setDisplaySize(w, h).setTint(0x88aacc);
+      this.add.rectangle(w / 2, h / 2, w, h, 0x0a1f33, 0.55);
+    } else {
+      this.add.rectangle(w / 2, h / 2, w, h, 0x0a1f33, 1);
+    }
+    if (this.textures.exists("art-logo")) {
+      this.add.image(w / 2, h / 2 - 80, "art-logo").setDisplaySize(64, 64).setAlpha(0.85);
+    }
     this.add
-      .text(w / 2, h / 2 - 30, "Could not reach the server.", { fontSize: "16px", color: "#9fe8fb" })
+      .text(w / 2, h / 2 - 20, "Could not reach the server.", { fontSize: "16px", color: "#9fe8fb" })
       .setOrigin(0.5);
     const retry = this.add
-      .text(w / 2, h / 2 + 20, "[ RETRY ]", { fontSize: "18px", color: "#5fd4f0" })
+      .text(w / 2, h / 2 + 24, "[ RETRY ]", { fontSize: "18px", color: "#5fd4f0" })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true });
     retry.on("pointerup", () => this.scene.start("Preloader"));

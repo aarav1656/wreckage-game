@@ -6,7 +6,7 @@
 import * as Phaser from "phaser";
 import type { Building, Charge } from "../../shared/types";
 import { CHARGE_RADIUS, MAX_CHARGES } from "../../shared/constants";
-import { drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
+import { addArtChrome, drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
 import { DigitReadout } from "../lib/digits";
 import { store } from "../lib/store";
 import { sfxChargePlace, sfxChargeSnap, sfxDetonateCountdown, unlockSfx } from "../lib/sfx";
@@ -55,6 +55,7 @@ export class ChargePlacement extends Phaser.Scene {
     const b = this.building;
     renderBackdrop(this, b);
     renderStaticBodies(this, b);
+    addArtChrome(this);
     pulse(this, drawFootprintOutline(this, b));
 
     // unlock audio on first touch anywhere
