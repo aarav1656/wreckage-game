@@ -1,0 +1,92 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Courier New", ui-monospace, monospace;
+  background: #0a1f33;
+  color: #e8ecdd;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.frame {
+  width: 100%;
+  max-width: 420px;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topline {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #5fd4f0;
+  font-size: 1.1em;
+}
+
+.tag {
+  color: #6a8fa6;
+  font-size: 0.75em;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.diorama {
+  width: 100%;
+  aspect-ratio: 400 / 420;
+  border: 1px solid #2c6f94;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #0a1f33;
+}
+
+.teaser {
+  font-size: 0.85em;
+  color: #c7cdb8;
+  line-height: 1.4;
+}
+
+.stats {
+  font-size: 0.75em;
+  color: #6fe0ff;
+}
+
+.cta {
+  margin-top: 4px;
+  background: #c0392b;
+  color: #f2ede0;
+  border: 1px solid #7a1f16;
+  border-radius: 4px;
+  padding: 10px 14px;
+  font-family: inherit;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.cta:active {
+  background: #9a2f22;
+}
