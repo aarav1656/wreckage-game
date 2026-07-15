@@ -95,6 +95,25 @@ export interface ShareResponse {
 }
 
 // ---------------------------------------------------------------------------
+// POST /api/challenge — dare a friend (comment + copy text)
+// ---------------------------------------------------------------------------
+
+export interface ChallengeRequestBody {
+  targetUsername: string;
+}
+
+export interface ChallengeResponseBody {
+  ok: true;
+  me: import("./crest").SnooCrest;
+  them: import("./crest").SnooCrest;
+  text: string;
+  myAccuracy: number | null;
+  theirAccuracy: number | null;
+  date: string;
+  commentId: string | null;
+}
+
+// ---------------------------------------------------------------------------
 // POST /internal/jobs/rotate-building
 // ---------------------------------------------------------------------------
 

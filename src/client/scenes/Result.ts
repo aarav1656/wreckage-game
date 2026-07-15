@@ -20,6 +20,7 @@ import { api } from "../lib/net";
 import { store } from "../lib/store";
 import { toast } from "../lib/ui";
 import { sfxResultFanfare, unlockSfx } from "../lib/sfx";
+import { crestChipHtml, friendChallengeHtml, wireFriendChallenge } from "../lib/crestUi";
 
 export type ResultData = {
   fromHistory: boolean;
@@ -46,12 +47,17 @@ export class Result extends Phaser.Scene {
   private letterboxTop!: Phaser.GameObjects.Rectangle;
   private letterboxBottom!: Phaser.GameObjects.Rectangle;
   private watchAgainBtn!: Phaser.GameObjects.Text;
+  private socialHost: HTMLElement | null = null;
 
   constructor() {
     super("Result");
   }
 
   async create(data: ResultData): Promise<void> {
+    this.cleanupSocialDom();
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.cleanupSocialDom());
+    this.events.once(Phaser.Scenes.Events.DESTROY, () => this.cleanupSocialDom());
+
     this.sprites.clear();
     this.playheadMs = 0;
     this.playing = true;
@@ -118,9 +124,52 @@ export class Result extends Phaser.Scene {
 
     this.input.once("pointerdown", () => unlockSfx());
     this.buildHud(accuracy, rank);
+    this.mountSocialDom(accuracy);
     this.buildScrubBar();
     this.buildTeaserPanel();
     this.startHeroMoment();
+  }
+
+  private cleanupSocialDom(): void {
+    if (this.socialHost) {
+      this.socialHost.remove();
+      this.socialHost = null;
+    }
+    document.getElementById("result-social")?.remove();
+  }
+
+  /** Crest chip + friend dare form over the Phaser canvas (real username input). */
+  private mountSocialDom(accuracy: number): void {
+    const init = store.init;
+    if (!init) return;
+
+    const host = document.createElement("div");
+    host.id = "result-social";
+    host.className = "result-social";
+
+    const crest = init.crest;
+    const crestBlock = crest ? crestChipHtml(crest) : "";
+    host.innerHTML = `
+      ${crestBlock}
+      <div class="result-dare">
+        <div class="result-dare-title">CHALLENGE A FRIEND</div>
+        ${friendChallengeHtml("their_username", "DARE")}
+      </div>
+    `;
+    document.body.appendChild(host);
+    this.socialHost = host;
+
+    const acc = Math.round(accuracy);
+    wireFriendChallenge(host, {
+      game: "WRECKAGE",
+      challenger: init.username,
+      useServer: true,
+      hookFor: (target) =>
+        `I dropped today's tower at ${acc}%. Can you beat me, u/${target}?`,
+      onResolved: (_target, _text, posted) => {
+        toast(posted ? "Dare posted to comments." : "Dare copied. Paste it for your friend.");
+      },
+    });
   }
 
   private async safeInit() {
@@ -442,42 +491,29 @@ export class Result extends Phaser.Scene {
     this.tweens.add({ targets: bragBtn, alpha: 1, duration: 250, delay: 1100 });
     bragBtn.on("pointerup", () => void this.copyBrag(accuracy, rank));
 
-    // Big re-run CTA: same building, fresh charge placement (practice / fun loop)
-    const againY = shareY + 62;
+    // Secondary re-run: practice loop, non-pulsing (POST TO COMMENTS stays sole primary)
+    const againY = shareY + 54;
     const againBtn = this.add
-      .text(w / 2, againY, "▸ DEMOLISH AGAIN ◂", {
-        fontSize: "16px",
-        color: "#1a0a08",
+      .text(w / 2, againY, "[ DEMOLISH AGAIN ]", {
+        fontSize: "12px",
+        color: "#9fe8fb",
         fontFamily: "monospace",
-        fontStyle: "bold",
-        backgroundColor: "#ffb347",
-        padding: { x: 20, y: 10 },
+        backgroundColor: "#0a1f33cc",
+        padding: { x: 12, y: 6 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(62)
       .setInteractive({ useHandCursor: true })
-      .setScale(0.7)
       .setAlpha(0);
     this.tweens.add({
       targets: againBtn,
       alpha: 1,
-      scale: 1,
-      duration: 360,
+      duration: 280,
       delay: 1300,
-      ease: "Back.out",
     });
-    this.tweens.add({
-      targets: againBtn,
-      scale: 1.06,
-      duration: 780,
-      yoyo: true,
-      repeat: -1,
-      ease: "Sine.easeInOut",
-      delay: 1700,
-    });
-    againBtn.on("pointerover", () => againBtn.setStyle({ backgroundColor: "#ffd080" }));
-    againBtn.on("pointerout", () => againBtn.setStyle({ backgroundColor: "#ffb347" }));
+    againBtn.on("pointerover", () => againBtn.setStyle({ color: "#ffb347" }));
+    againBtn.on("pointerout", () => againBtn.setStyle({ color: "#9fe8fb" }));
     againBtn.on("pointerup", () => this.demolishAgain());
 
     const lbBtn = this.add

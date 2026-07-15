@@ -6,7 +6,9 @@
  */
 import { requestExpandedMode } from "@devvit/web/client";
 import { buildingSilhouetteOutline } from "../shared/buildingGen";
+import type { InitResponse } from "../shared/contract";
 import { api } from "./lib/net";
+import { crestChipHtml, friendChallengeHtml, wireFriendChallenge } from "./lib/crestUi";
 
 const svgHost = document.getElementById("silhouette");
 const teaserEl = document.getElementById("teaser");
@@ -15,6 +17,8 @@ const cta = document.getElementById("cta");
 const streakEl = document.getElementById("streak");
 const chargesLine = document.getElementById("charges-line");
 const challengeEl = document.getElementById("challenge");
+const crestHost = document.getElementById("crest-host");
+const friendHost = document.getElementById("friend-host");
 
 cta?.addEventListener("click", (e: MouseEvent) => {
   requestExpandedMode(e, "game");
@@ -101,6 +105,29 @@ function flameForStreak(streak: number): string {
   return "🔥";
 }
 
+function mountCrest(data: InitResponse): void {
+  if (!crestHost || !data.crest) return;
+  crestHost.innerHTML = crestChipHtml(data.crest);
+  crestHost.hidden = false;
+}
+
+function mountFriendChallenge(data: InitResponse): void {
+  if (!friendHost) return;
+  // Dare is most useful after a scored run, still available pre-play with a soft hook
+  friendHost.innerHTML = friendChallengeHtml("their_username", data.attempted ? "DARE" : "INVITE");
+  friendHost.hidden = false;
+  const acc = data.myAccuracy;
+  wireFriendChallenge(friendHost, {
+    game: "WRECKAGE",
+    challenger: data.username,
+    useServer: true,
+    hookFor: (target) =>
+      acc != null
+        ? `I dropped today's tower at ${acc}%. Can you beat me, u/${target}?`
+        : `Today's tower is up in WRECKAGE. u/${target}, three charges. Beat my footprint.`,
+  });
+}
+
 async function init(): Promise<void> {
   try {
     const data = await api.init();
@@ -138,9 +165,11 @@ async function init(): Promise<void> {
       statsEl.textContent = `Best: ${data.bestAccuracyEver}%  ·  ${data.attemptsToday} detonations today`;
     }
 
+    mountCrest(data);
+    mountFriendChallenge(data);
 
-    // FOMO challenge line from daily leaderboard when enough ranked players exist
-    void hydrateChallengeLine();
+    // FOMO / overnight spite from daily leaderboard
+    void hydrateChallengeLine(data);
   } catch (err) {
     console.error("[splash] init failed:", err);
     if (teaserEl) {
@@ -155,11 +184,38 @@ async function init(): Promise<void> {
   }
 }
 
-async function hydrateChallengeLine(): Promise<void> {
+/**
+ * Prefer overnight spite when the player already scored and someone ranks above them.
+ * Else FOMO line from daily board when enough ranked players exist.
+ */
+async function hydrateChallengeLine(initData: InitResponse): Promise<void> {
   if (!challengeEl) return;
   try {
     const lb = await api.leaderboard("daily");
     const top = lb.top ?? [];
+    const meName = initData.username.toLowerCase();
+
+    // Overnight spite: attempted + accuracy, someone above you on the board
+    if (initData.attempted && initData.myAccuracy != null && top.length > 0) {
+      const myRank = lb.me?.rank ?? initData.myRank;
+      let beater = top.find((r) => r.username.toLowerCase() !== meName && r.rank === (myRank ?? 0) - 1);
+      if (!beater && myRank != null && myRank > 1) {
+        const above = top
+          .filter((r) => r.username.toLowerCase() !== meName && r.rank < myRank)
+          .sort((a, b) => b.rank - a.rank);
+        beater = above[0] ?? top.find((r) => r.username.toLowerCase() !== meName);
+      }
+      if (!beater && (myRank == null || myRank > 1)) {
+        beater = top.find(
+          (r) => r.username.toLowerCase() !== meName && r.accuracy > (initData.myAccuracy ?? 0)
+        );
+      }
+      if (beater) {
+        challengeEl.textContent = `u/${beater.username} is beating your score`;
+        return;
+      }
+    }
+
     if (top.length < 5) {
       challengeEl.textContent = "3 CHARGES. ONE FOOTPRINT.";
       return;

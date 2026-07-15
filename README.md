@@ -4,7 +4,8 @@
 
 Devvit package name: **`wreckage-game`**
 
-WRECKAGE is the Phaser showcase: a procedurally generated multi-story building each UTC day, three explosive charges, and a live **Matter.js** collapse with staged wake, soft floor joints, debris ribbons, dual slow-mo, and multi-layer particles. 
+WRECKAGE is the Phaser showcase: a procedurally generated multi-story building each UTC day, three explosive charges, and a live **Matter.js** collapse with staged wake, soft floor joints, debris ribbons, dual slow-mo, and multi-layer particles.
+
 Accuracy scoring ranks how much of the wreck lands in the target footprint.
 
 ## Play loop

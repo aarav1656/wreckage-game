@@ -3,6 +3,8 @@
  * /api/*. All shapes reuse the frozen shared contract/domain types.
  */
 import type {
+  ChallengeRequestBody,
+  ChallengeResponseBody,
   DetonateRequestBody,
   DetonateResponseBody,
   InitResponse,
@@ -43,6 +45,12 @@ export const api = {
   },
   share(body: ShareRequestBody): Promise<ShareResponse> {
     return jsonFetch<ShareResponse>("/api/share", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+  challenge(body: ChallengeRequestBody): Promise<ChallengeResponseBody> {
+    return jsonFetch<ChallengeResponseBody>("/api/challenge", {
       method: "POST",
       body: JSON.stringify(body),
     });
