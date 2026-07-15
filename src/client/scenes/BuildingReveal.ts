@@ -13,7 +13,10 @@ export interface BuildingRevealData {
   building: Building;
 }
 
-const ZOOM_IN_MS = 600;
+/** Short reveal — critics wanted boom, not architecture school (was 600ms). */
+const ZOOM_IN_MS = 220;
+/** Allow skip almost immediately so judges hit placement under 1s. */
+const SKIP_AFTER_MS = 80;
 
 export class BuildingReveal extends Phaser.Scene {
   private building!: Building;
@@ -37,7 +40,7 @@ export class BuildingReveal extends Phaser.Scene {
     pulse(this, outline);
     this.drawProGhostPreview(b);
 
-    // Start pulled back, then slowly zoom in on the silhouette for 0.6s
+    // Snap-in zoom (Phaser game-feel: short anticipation, not a cutscene)
     const cam = this.cameras.main;
     cam.setBounds(0, 0, b.worldW, b.worldH);
     cam.centerOn(b.worldW / 2, b.worldH / 2 - 20);
@@ -46,20 +49,20 @@ export class BuildingReveal extends Phaser.Scene {
     const focusY = b.groundY - b.footprint.h / 2;
     this.tweens.add({
       targets: cam,
-      zoom: 1.35,
+      zoom: 1.28,
       duration: ZOOM_IN_MS,
-      ease: "Sine.easeInOut",
-      onUpdate: () => cam.centerOn(
-        Phaser.Math.Linear(b.worldW / 2, focusX, (cam.zoom - 1) / 0.35),
-        Phaser.Math.Linear(b.worldH / 2 - 20, focusY, (cam.zoom - 1) / 0.35)
-      ),
+      ease: "Cubic.easeOut",
+      onUpdate: () =>
+        cam.centerOn(
+          Phaser.Math.Linear(b.worldW / 2, focusX, (cam.zoom - 1) / 0.28),
+          Phaser.Math.Linear(b.worldH / 2 - 20, focusY, (cam.zoom - 1) / 0.28)
+        ),
       onComplete: () => {
         this.placementUnlocked = true;
-        // Soft settle onto a comfortable placement framing
         this.tweens.add({
           targets: cam,
-          zoom: 1.12,
-          duration: 280,
+          zoom: 1.1,
+          duration: 160,
           ease: "Sine.easeOut",
           onUpdate: () => cam.centerOn(b.worldW / 2, b.worldH / 2 - 20),
         });
@@ -78,7 +81,7 @@ export class BuildingReveal extends Phaser.Scene {
       .setDepth(20);
 
     const prompt = this.add
-      .text(this.scale.width / 2, this.scale.height - 40, "[ TAP TO BEGIN ]", {
+      .text(this.scale.width / 2, this.scale.height - 40, "[ TAP TO PLACE CHARGES ]", {
         fontSize: "16px",
         color: "#5fd4f0",
         fontFamily: "monospace",
@@ -86,17 +89,19 @@ export class BuildingReveal extends Phaser.Scene {
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(20)
-      .setAlpha(0.25)
+      .setAlpha(0.3)
       .setInteractive({ useHandCursor: true });
 
-    // Unlock tap only after the zoom-in finishes
-    this.time.delayedCall(ZOOM_IN_MS + 40, () => {
+    // Early skip + full unlock after short zoom
+    this.time.delayedCall(SKIP_AFTER_MS, () => {
       this.placementUnlocked = true;
-      this.tweens.add({ targets: prompt, alpha: 1, duration: 220 });
+      this.tweens.add({ targets: prompt, alpha: 1, duration: 140 });
       pulse(this, prompt);
       prompt.on("pointerup", () => this.goToPlacement());
       this.input.once("pointerup", () => this.goToPlacement());
     });
+    // Auto-advance if scroller doesn't tap (keep momentum)
+    this.time.delayedCall(ZOOM_IN_MS + 420, () => this.goToPlacement());
   }
 
   private goToPlacement(): void {

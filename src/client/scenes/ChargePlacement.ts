@@ -10,6 +10,7 @@ import { inventProGhostCharges } from "../../shared/proGhost";
 import { footprintContains } from "../../shared/scoring";
 import { addArtChrome, drawFootprintOutline, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
 import { DigitReadout } from "../lib/digits";
+import { api } from "../lib/net";
 import { store } from "../lib/store";
 import { sfxChargePlace, sfxChargeSnap, sfxDetonateCountdown, unlockSfx } from "../lib/sfx";
 import { toast } from "../lib/ui";
@@ -61,6 +62,8 @@ export class ChargePlacement extends Phaser.Scene {
   private baseCamZoom = 1;
   private tipShown = false;
   private plungerHomeX = 0;
+  private subtitleText!: Phaser.GameObjects.Text;
+  private proGhostCharges: Charge[] = [];
 
   constructor() {
     super("ChargePlacement");
@@ -76,6 +79,7 @@ export class ChargePlacement extends Phaser.Scene {
     this.tipShown = false;
     this.dragPointer = undefined;
     this.baseCamZoom = this.cameras.main.zoom;
+    this.proGhostCharges = inventProGhostCharges(this.building, MAX_CHARGES);
 
     const b = this.building;
     renderBackdrop(this, b);
@@ -95,7 +99,7 @@ export class ChargePlacement extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(30);
 
-    this.add
+    this.subtitleText = this.add
       .text(this.scale.width / 2, 38, "DROP IT INSIDE THE LINE · BEAT THE PRO HINT", {
         fontSize: "10px",
         color: "#6a8fa6",
@@ -104,6 +108,44 @@ export class ChargePlacement extends Phaser.Scene {
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(30);
+
+    // One-tap pro layout for nervous first-timers / judges (Phaser game-feel shortcut)
+    const tryPro = this.add
+      .text(this.scale.width / 2, 56, "[ TAP TO TRY PRO HINT ]", {
+        fontSize: "11px",
+        color: "#0a1f33",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        backgroundColor: "#5fd4f0",
+        padding: { x: 10, y: 5 },
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(32)
+      .setInteractive({ useHandCursor: true })
+      .setAlpha(0.95);
+    this.tweens.add({
+      targets: tryPro,
+      scale: 1.04,
+      duration: 700,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+    });
+    tryPro.on("pointerup", () => {
+      unlockSfx();
+      this.applyProHintLayout();
+      tryPro.disableInteractive();
+      this.tweens.add({
+        targets: tryPro,
+        alpha: 0,
+        duration: 200,
+        onComplete: () => tryPro.destroy(),
+      });
+    });
+
+    // Rival score line from daily board when someone has a real %
+    void this.hydrateRivalTarget();
 
     this.countReadout = new DigitReadout(this, this.scale.width / 2 - 12, 52, "0/3", 1.1);
     this.countReadout.setScrollFactor(0).setDepth(30);
@@ -352,12 +394,48 @@ export class ChargePlacement extends Phaser.Scene {
     return p.y > this.scale.height - 110 || p.y < 70;
   }
 
+  /** Snap all charges to pro-hint layout (judge path: one tap → detonate-ready). */
+  private applyProHintLayout(): void {
+    if (this.detonating) return;
+    // Clear existing
+    while (this.bundles.length > 0) {
+      const b = this.bundles[this.bundles.length - 1]!;
+      this.removeBundle(b);
+    }
+    const ghosts =
+      this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, MAX_CHARGES);
+    for (const g of ghosts.slice(0, MAX_CHARGES)) {
+      this.tryAddMarker(g.x, g.y);
+    }
+    toast("Pro layout loaded. Drag to tweak, then HOLD TO DETONATE.");
+    sfxChargePlace();
+  }
+
+  /** Daily leaderboard top as spite target (score ghost, not charge replay). */
+  private async hydrateRivalTarget(): Promise<void> {
+    try {
+      const lb = await api.leaderboard("daily");
+      const top = lb.top?.[0];
+      if (!top || typeof top.accuracy !== "number") return;
+      const me = lb.me?.username;
+      if (me && top.username === me) return;
+      const line = `BEAT u/${top.username} · ${Math.round(top.accuracy)}%`;
+      if (this.subtitleText?.active) {
+        this.subtitleText.setText(`${line}  ·  DROP INSIDE THE LINE`);
+        this.subtitleText.setColor("#ffb347");
+      }
+    } catch (err) {
+      console.error("[ChargePlacement] rival hydrate failed:", err);
+    }
+  }
+
   /**
    * Translucent ghost outline of a deterministic "pro" charge placement.
    * Visual-only skill guide (labeled PRO HINT, not a real player).
    */
   private drawProGhostHints(): void {
-    const ghosts = inventProGhostCharges(this.building, MAX_CHARGES);
+    const ghosts = this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, MAX_CHARGES);
+    this.proGhostCharges = ghosts;
     if (ghosts.length === 0) return;
 
     const g = this.add.graphics().setDepth(7);

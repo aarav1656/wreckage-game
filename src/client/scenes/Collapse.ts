@@ -627,8 +627,9 @@ export class Collapse extends Phaser.Scene {
     sfxStartDebrisRumble();
     this.rumbling = true;
 
-    // first slow-mo pulse (blast beat)
-    this.applySlowMo(0.15, 200, 0.9);
+    // first slow-mo pulse (blast beat) — slightly longer for clip-worthy impact freeze
+    this.applySlowMo(0.12, 260, 0.92);
+    this.spawnShockwaveRings();
 
     let totalImpulse = 0;
     for (const c of this.charges) {
@@ -636,9 +637,26 @@ export class Collapse extends Phaser.Scene {
       this.spawnBlastFx(c);
       this.spawnDebrisRibbons(c);
     }
-    const intensity = Phaser.Math.Clamp(totalImpulse / 4000, 0.01, 0.05);
-    this.cameras.main.shake(420, intensity * 1.15);
-    this.cameras.main.flash(80, 255, 230, 180, false);
+    const intensity = Phaser.Math.Clamp(totalImpulse / 4000, 0.012, 0.055);
+    this.cameras.main.shake(480, intensity * 1.25);
+    this.cameras.main.flash(110, 255, 245, 200, false);
+    // brief whiteout vignette (game-feel "hit stop" without stopping Matter fully)
+    const wash = this.add.rectangle(
+      this.building.worldW / 2,
+      this.building.worldH / 2,
+      this.building.worldW * 2,
+      this.building.worldH * 2,
+      0xffffff,
+      0.35
+    );
+    wash.setDepth(55).setScrollFactor(0);
+    this.tweens.add({
+      targets: wash,
+      alpha: 0,
+      duration: 280,
+      ease: "Cubic.easeOut",
+      onComplete: () => wash.destroy(),
+    });
 
     // Blast punch zoom then ease into follow framing
     const cam = this.cameras.main;
@@ -685,6 +703,31 @@ export class Collapse extends Phaser.Scene {
       });
       dust.setDepth(30);
       this.dustLoops.push(dust);
+    }
+  }
+
+  /** Expanding shockwave rings at each charge — free Phaser spectacle, no Agent credits. */
+  private spawnShockwaveRings(): void {
+    for (const c of this.charges) {
+      const ring = this.add.circle(c.x, c.y, 8, 0xffb347, 0).setDepth(36).setStrokeStyle(3, 0xffb347, 0.9);
+      this.tweens.add({
+        targets: ring,
+        scale: 14,
+        alpha: 0,
+        duration: 520,
+        ease: "Cubic.easeOut",
+        onComplete: () => ring.destroy(),
+      });
+      const ring2 = this.add.circle(c.x, c.y, 6, 0x5fd4f0, 0).setDepth(35).setStrokeStyle(2, 0x5fd4f0, 0.7);
+      this.tweens.add({
+        targets: ring2,
+        scale: 10,
+        alpha: 0,
+        duration: 640,
+        delay: 40,
+        ease: "Cubic.easeOut",
+        onComplete: () => ring2.destroy(),
+      });
     }
   }
 
