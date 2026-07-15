@@ -1,11 +1,12 @@
 /**
  * WRECKAGE — Collapse scene (spec §3, §5, §6, §7, §13, §14): live Matter
- * world, multi-layer blast spectacle, combo callouts, dual slow-mo, settle
+ * world, multi-layer blast spectacle, floor-chain joints, cloth debris
+ * ribbons, camera choreography, combo callouts, dual slow-mo, settle
  * detection, delta-encoded replay capture, then POSTs the trust-boundary
  * snapshot to the server for authoritative scoring.
  */
 import * as Phaser from "phaser";
-import type { Building, Charge, ReplayKeyframe } from "../../shared/types";
+import type { BodySpec, Building, Charge, ReplayKeyframe } from "../../shared/types";
 import {
   CHARGE_BASE_FORCE,
   CHARGE_IMPULSE_CAP_PER_MASS,
@@ -55,7 +56,25 @@ type TrackedBody = {
   hasFallen: boolean;
 };
 
+/** Soft structural joint between floor slabs (Matter constraint showcase). */
+type FloorJoint = {
+  constraint: MatterJS.ConstraintType;
+  a: TrackedBody;
+  b: TrackedBody;
+  restLength: number;
+  broken: boolean;
+};
+
+type CameraPhase = "pre" | "blast" | "follow" | "settle";
+
 const MOVE_EPS = 0.08;
+
+/** Temporary debris ribbon bodies (not scored, not in replay). Hard cap. */
+const DEBRIS_BODY_CAP = 40;
+const DEBRIS_LIFETIME_MS = 2000;
+const JOINT_STRETCH_BREAK = 1.85;
+const JOINT_REL_SPEED_BREAK = 6.5;
+const FLOOR_TOUCH_GAP_PX = 6;
 
 type MatterBodyType = ReturnType<Phaser.Physics.Matter.Factory["rectangle"]>;
 
@@ -67,6 +86,14 @@ function matterBody(img: Phaser.Physics.Matter.Image): MatterBodyType {
   const body = img.body;
   if (!body || !("isStatic" in body)) throw new Error("matterBody: expected a Matter body on this Image");
   return body as MatterBodyType;
+}
+
+function constraintSpan(c: MatterJS.ConstraintType): number {
+  const ax = (c.bodyA?.position.x ?? 0) + (c.pointA?.x ?? 0);
+  const ay = (c.bodyA?.position.y ?? 0) + (c.pointA?.y ?? 0);
+  const bx = (c.bodyB?.position.x ?? 0) + (c.pointB?.x ?? 0);
+  const by = (c.bodyB?.position.y ?? 0) + (c.pointB?.y ?? 0);
+  return Math.hypot(bx - ax, by - ay);
 }
 
 const COMBO_LABELS = ["CHAIN REACTION", "TOTAL WRECK", "STRUCTURAL FAIL", "FLOOR DROP", "DEMOLITION"];
@@ -103,6 +130,20 @@ export class Collapse extends Phaser.Scene {
   private rumbling = false;
   private peakSpeed = 0;
 
+  /** Floor slab soft links — free extras, never touch scoring/replay ids. */
+  private floorJoints: FloorJoint[] = [];
+  private lastJointBreakSparkMs = 0;
+
+  /** Cloth-like debris ribbons (temporary Matter bodies, capped). */
+  private debrisBodyCount = 0;
+  private debrisImages: Phaser.Physics.Matter.Image[] = [];
+  private debrisConstraints: MatterJS.ConstraintType[] = [];
+
+  private cameraPhase: CameraPhase = "pre";
+  private camFollowX = 0;
+  private camFollowY = 0;
+  private camTargetZoom = 1;
+
   constructor() {
     super("Collapse");
   }
@@ -132,6 +173,12 @@ export class Collapse extends Phaser.Scene {
     this.dustLoops = [];
     this.rumbling = false;
     this.peakSpeed = 0;
+    this.floorJoints = [];
+    this.lastJointBreakSparkMs = 0;
+    this.debrisBodyCount = 0;
+    this.debrisImages = [];
+    this.debrisConstraints = [];
+    this.cameraPhase = "pre";
 
     unlockSfx();
 
@@ -155,17 +202,8 @@ export class Collapse extends Phaser.Scene {
     }
 
     for (const spec of b.bodies) {
-      const key = ensureChipTexture(this, spec.kind, spec.w, spec.h, spec.reinforced);
       const nearCharge = this.charges.some((c) => Math.hypot(c.x - spec.x, c.y - spec.y) < CHARGE_RADIUS * 1.4);
-      const img = this.matter.add.image(spec.x, spec.y, key, undefined, {
-        density: spec.mass / (spec.w * spec.h),
-        friction: 0.7,
-        frictionStatic: 1.2,
-        restitution: 0.02,
-        frictionAir: 0.015,
-        isStatic: !nearCharge,
-        sleepThreshold: 60,
-      });
+      const img = this.createBuildingChip(spec, nearCharge);
       img.setDepth(spec.kind === "floor" ? 2 : 1);
       const tracked: TrackedBody = {
         id: spec.id,
@@ -182,6 +220,8 @@ export class Collapse extends Phaser.Scene {
       this.byMatterId.set(matterBody(img).id, tracked);
       this.lastRecordedPose.set(spec.id, { x: spec.x, y: spec.y, angle: 0 });
     }
+
+    this.linkFloorChains();
 
     this.matter.world.on("collisionstart", (event: Phaser.Physics.Matter.Events.CollisionStartEvent) => {
       for (const pair of event.pairs) {
@@ -210,11 +250,149 @@ export class Collapse extends Phaser.Scene {
       .rectangle(b.worldW / 2, b.worldH / 2, b.worldW * 1.2, b.worldH * 1.2, 0x061420, 0)
       .setDepth(45)
       .setScrollFactor(0);
-    // soft edge rings via ADD heat particles during chaos only
 
     this.keyframes.push({ t: 0, bodies: b.bodies.map((s) => ({ id: s.id, x: s.x, y: s.y, angle: 0 })) });
 
+    this.setupPreBlastCamera();
     this.time.delayedCall(180, () => this.startDetonation());
+  }
+
+  /**
+   * Building chip visuals: prefer art-pieces spritesheet (frame 0 slab, 1 beam).
+   * Physics rectangle ALWAYS matches BodySpec w/h. ensureChipTexture is fallback only.
+   */
+  private createBuildingChip(spec: BodySpec, nearCharge: boolean): Phaser.Physics.Matter.Image {
+    const bodyOpts: Phaser.Types.Physics.Matter.MatterBodyConfig = {
+      density: spec.mass / (spec.w * spec.h),
+      friction: 0.7,
+      frictionStatic: 1.2,
+      restitution: 0.02,
+      frictionAir: 0.015,
+      isStatic: !nearCharge,
+      sleepThreshold: 60,
+      shape: { type: "rectangle", width: spec.w, height: spec.h },
+    };
+
+    if (this.textures.exists("art-pieces")) {
+      // art-pieces 3x3 @ 240: 0 slab, 1 beam, 2 C4, ...
+      const frame = spec.kind === "floor" ? 0 : 1;
+      const img = this.matter.add.image(spec.x, spec.y, "art-pieces", frame, bodyOpts);
+      img.setDisplaySize(spec.w, spec.h);
+      if (spec.kind === "floor") {
+        img.setTint(0xd4e8f0);
+      } else if (spec.reinforced) {
+        // reinforced column: steel hatch cue via warm/amber tint
+        img.setTint(0xd4a574);
+      } else {
+        img.setTint(0xa8b8c0);
+      }
+      return img;
+    }
+
+    const key = ensureChipTexture(this, spec.kind, spec.w, spec.h, spec.reinforced);
+    return this.matter.add.image(spec.x, spec.y, key, undefined, bodyOpts);
+  }
+
+  /**
+   * Soft Matter constraints between adjacent floor slabs that touch/overlap
+   * on the same floor index, plus nearest-neighbor floors that share horizontal
+   * span. Makes collapse read as connected structure tearing, not free bricks.
+   */
+  private linkFloorChains(): void {
+    const floors = this.tracked.filter((t) => t.kind === "floor");
+    if (floors.length < 2) return;
+
+    const byFloor = new Map<number, TrackedBody[]>();
+    for (const f of floors) {
+      const list = byFloor.get(f.floorIndex) ?? [];
+      list.push(f);
+      byFloor.set(f.floorIndex, list);
+    }
+
+    const linked = new Set<string>();
+    const pairKey = (a: number, b: number) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+
+    const tryLink = (a: TrackedBody, b: TrackedBody, stiffness: number) => {
+      const key = pairKey(a.id, b.id);
+      if (linked.has(key)) return;
+      linked.add(key);
+
+      const dx = b.img.x - a.img.x;
+      const dy = b.img.y - a.img.y;
+      const length = Math.hypot(dx, dy) || 1;
+      // edge anchors so the joint sits at the slab interface, not the centers
+      const nx = dx / length;
+      const ny = dy / length;
+      const pointA = { x: nx * (a.w * 0.45), y: ny * (a.h * 0.35) };
+      const pointB = { x: -nx * (b.w * 0.45), y: -ny * (b.h * 0.35) };
+      const rest =
+        Math.hypot(
+          b.img.x + pointB.x - (a.img.x + pointA.x),
+          b.img.y + pointB.y - (a.img.y + pointA.y)
+        ) || length * 0.1;
+
+      const constraint = this.matter.add.constraint(matterBody(a.img), matterBody(b.img), rest, stiffness, {
+        pointA,
+        pointB,
+        damping: 0.05,
+        render: { visible: false },
+      });
+      this.floorJoints.push({ constraint, a, b, restLength: rest, broken: false });
+    };
+
+    // Same floor index: consecutive slabs sorted by x that touch/overlap
+    for (const [, list] of byFloor) {
+      list.sort((p, q) => p.img.x - q.img.x);
+      for (let i = 0; i < list.length - 1; i++) {
+        const a = list[i]!;
+        const b = list[i + 1]!;
+        const half = (a.w + b.w) / 2;
+        const gap = b.img.x - a.img.x - half;
+        if (gap <= FLOOR_TOUCH_GAP_PX) {
+          tryLink(a, b, 0.55);
+        }
+      }
+    }
+
+    // Nearest-neighbor floors: overlapping horizontal spans get a soft vertical tie
+    const indices = [...byFloor.keys()].sort((a, b) => a - b);
+    for (let i = 0; i < indices.length - 1; i++) {
+      const lower = byFloor.get(indices[i]!) ?? [];
+      const upper = byFloor.get(indices[i + 1]!) ?? [];
+      for (const a of lower) {
+        for (const b of upper) {
+          const aL = a.img.x - a.w / 2;
+          const aR = a.img.x + a.w / 2;
+          const bL = b.img.x - b.w / 2;
+          const bR = b.img.x + b.w / 2;
+          const overlap = Math.min(aR, bR) - Math.max(aL, bL);
+          if (overlap > Math.min(a.w, b.w) * 0.25) {
+            tryLink(a, b, 0.45);
+          }
+        }
+      }
+    }
+  }
+
+  /** Pre-blast: slight zoom-in on the first charge (or footprint center). */
+  private setupPreBlastCamera(): void {
+    const b = this.building;
+    const cam = this.cameras.main;
+    cam.setBounds(-40, -40, b.worldW + 80, b.worldH + 80);
+    const focus = this.charges[0] ?? { x: b.footprint.x, y: b.groundY - b.footprint.h * 0.6 };
+    this.camFollowX = focus.x;
+    this.camFollowY = focus.y;
+    this.camTargetZoom = 1.28;
+    cam.centerOn(focus.x, focus.y);
+    cam.setZoom(1.05);
+    this.tweens.add({
+      targets: cam,
+      zoom: 1.28,
+      duration: 160,
+      ease: "Sine.easeOut",
+      onUpdate: () => cam.centerOn(this.camFollowX, this.camFollowY),
+    });
+    this.cameraPhase = "pre";
   }
 
   private wake(tb: TrackedBody): void {
@@ -350,6 +528,7 @@ export class Collapse extends Phaser.Scene {
 
   private startDetonation(): void {
     this.detonating = true;
+    this.cameraPhase = "blast";
     sfxBlastBoom();
     sfxStartDebrisRumble();
     this.rumbling = true;
@@ -361,10 +540,40 @@ export class Collapse extends Phaser.Scene {
     for (const c of this.charges) {
       for (const t of this.tracked) totalImpulse += this.chargeMagnitudeOn(c, t);
       this.spawnBlastFx(c);
+      this.spawnDebrisRibbons(c);
     }
     const intensity = Phaser.Math.Clamp(totalImpulse / 4000, 0.01, 0.05);
-    this.cameras.main.shake(360, intensity);
+    this.cameras.main.shake(420, intensity * 1.15);
     this.cameras.main.flash(80, 255, 230, 180, false);
+
+    // Blast punch zoom then ease into follow framing
+    const cam = this.cameras.main;
+    const focus = this.charges[0] ?? { x: this.building.worldW / 2, y: this.building.worldH / 2 };
+    this.camFollowX = focus.x;
+    this.camFollowY = focus.y;
+    this.camTargetZoom = 1.52;
+    this.tweens.add({
+      targets: cam,
+      zoom: 1.52,
+      duration: 90,
+      ease: "Cubic.easeOut",
+      onUpdate: () => cam.centerOn(this.camFollowX, this.camFollowY),
+      onComplete: () => {
+        this.tweens.add({
+          targets: cam,
+          zoom: 1.22,
+          duration: 380,
+          ease: "Sine.easeInOut",
+          onUpdate: () => cam.centerOn(this.camFollowX, this.camFollowY),
+          onComplete: () => {
+            if (!this.finalized) {
+              this.cameraPhase = "follow";
+              this.camTargetZoom = 1.18;
+            }
+          },
+        });
+      },
+    });
 
     // ambient dust plumes while collapsing
     for (const c of this.charges) {
@@ -383,6 +592,241 @@ export class Collapse extends Phaser.Scene {
       dust.setDepth(30);
       this.dustLoops.push(dust);
     }
+  }
+
+  /**
+   * Cloth-like debris ribbons: 1–2 soft chains of 5–7 small dynamic circles
+   * linked by Matter constraints. Pure Phaser Matter showcase; short life;
+   * does not enter scoring / replay. Hard-capped by DEBRIS_BODY_CAP.
+   */
+  private spawnDebrisRibbons(c: Charge): void {
+    const chainCount = this.debrisBodyCount + 14 <= DEBRIS_BODY_CAP ? 2 : this.debrisBodyCount + 7 <= DEBRIS_BODY_CAP ? 1 : 0;
+    for (let chain = 0; chain < chainCount; chain++) {
+      const links = 5 + Math.floor(Math.random() * 3); // 5–7
+      if (this.debrisBodyCount + links > DEBRIS_BODY_CAP) break;
+
+      const angle = (-Math.PI / 2) + (chain === 0 ? -0.45 : 0.45) + (Math.random() - 0.5) * 0.35;
+      const step = 5 + Math.random() * 2;
+      const r = 2.4 + Math.random() * 1.2;
+      const imgs: Phaser.Physics.Matter.Image[] = [];
+
+      for (let i = 0; i < links; i++) {
+        const px = c.x + Math.cos(angle) * step * i + (Math.random() - 0.5) * 3;
+        const py = c.y + Math.sin(angle) * step * i + (Math.random() - 0.5) * 3;
+        const texKey = this.textures.exists("tex-dust") ? "tex-dust" : "tex-spark";
+        const img = this.matter.add.image(px, py, texKey, undefined, {
+          shape: { type: "circle", radius: r },
+          density: 0.0008,
+          friction: 0.2,
+          frictionAir: 0.04,
+          restitution: 0.15,
+          isStatic: false,
+        });
+        img.setDisplaySize(r * 2.4, r * 2.4);
+        img.setDepth(33);
+        img.setAlpha(0.85);
+        img.setTint(chain === 0 ? 0xc8d0d4 : 0xa8b0b4);
+        // outward kick so the ribbon flings from the blast
+        const kick = 0.002 + Math.random() * 0.003;
+        this.matter.body.applyForce(matterBody(img), matterBody(img).position, {
+          x: Math.cos(angle) * kick * (1 + i * 0.08),
+          y: Math.sin(angle) * kick * (1 + i * 0.08) - 0.0015,
+        });
+        imgs.push(img);
+        this.debrisImages.push(img);
+        this.debrisBodyCount += 1;
+      }
+
+      for (let i = 0; i < imgs.length - 1; i++) {
+        const a = imgs[i]!;
+        const b = imgs[i + 1]!;
+        const len = Math.hypot(b.x - a.x, b.y - a.y) || step;
+        const constraint = this.matter.add.constraint(matterBody(a), matterBody(b), len, 0.5, {
+          damping: 0.08,
+          render: { visible: false },
+        });
+        this.debrisConstraints.push(constraint);
+      }
+    }
+
+    // Schedule cleanup for this wave (2s lifetime)
+    this.time.delayedCall(DEBRIS_LIFETIME_MS, () => this.cleanupDebrisRibbons());
+  }
+
+  private cleanupDebrisRibbons(): void {
+    for (const c of this.debrisConstraints) {
+      try {
+        this.matter.world.removeConstraint(c);
+      } catch {
+        /* already removed */
+      }
+    }
+    this.debrisConstraints = [];
+    for (const img of this.debrisImages) {
+      try {
+        img.destroy();
+      } catch {
+        /* already gone */
+      }
+    }
+    this.debrisBodyCount = Math.max(0, this.debrisBodyCount - this.debrisImages.length);
+    this.debrisImages = [];
+    this.debrisBodyCount = 0;
+  }
+
+  /**
+   * Structural failure: if a floor joint stretches past break ratio or the
+   * constrained pair has high relative velocity, remove the constraint and
+   * emit extra sparks at the joint midpoint.
+   */
+  private updateFloorJoints(): void {
+    for (const joint of this.floorJoints) {
+      if (joint.broken) continue;
+      if (joint.a.staged && joint.b.staged) continue;
+
+      const span = constraintSpan(joint.constraint);
+      const bodyA = matterBody(joint.a.img);
+      const bodyB = matterBody(joint.b.img);
+      const rvx = (bodyA.velocity?.x ?? 0) - (bodyB.velocity?.x ?? 0);
+      const rvy = (bodyA.velocity?.y ?? 0) - (bodyB.velocity?.y ?? 0);
+      const relSpeed = Math.hypot(rvx, rvy);
+
+      const stretched = joint.restLength > 0 && span > joint.restLength * JOINT_STRETCH_BREAK;
+      const sheared = relSpeed > JOINT_REL_SPEED_BREAK && (!joint.a.staged || !joint.b.staged);
+      if (!stretched && !sheared) continue;
+
+      joint.broken = true;
+      try {
+        this.matter.world.removeConstraint(joint.constraint);
+      } catch {
+        /* already removed */
+      }
+
+      const cx = (joint.a.img.x + joint.b.img.x) / 2;
+      const cy = (joint.a.img.y + joint.b.img.y) / 2;
+      this.emitJointBreakSparks(cx, cy, relSpeed);
+    }
+  }
+
+  private emitJointBreakSparks(x: number, y: number, relSpeed: number): void {
+    const now = this.time.now;
+    if (now - this.lastJointBreakSparkMs < 40) return;
+    this.lastJointBreakSparkMs = now;
+
+    const qty = Math.min(18, 8 + Math.floor(relSpeed * 1.5));
+    const sparks = this.add.particles(x, y, "tex-spark", {
+      speed: { min: 60, max: 160 + relSpeed * 12 },
+      lifespan: 380,
+      quantity: qty,
+      scale: { start: 1.3, end: 0 },
+      alpha: { start: 1, end: 0 },
+      blendMode: Phaser.BlendModes.ADD,
+      emitting: false,
+    });
+    sparks.setDepth(38);
+    sparks.explode(qty);
+
+    const heat = this.add.particles(x, y, "tex-heat", {
+      speed: { min: 30, max: 100 },
+      lifespan: 300,
+      quantity: 6,
+      scale: { start: 1, end: 0 },
+      alpha: { start: 0.95, end: 0 },
+      blendMode: Phaser.BlendModes.ADD,
+      emitting: false,
+    });
+    heat.setDepth(39);
+    heat.explode(6);
+
+    const dust = this.add.particles(x, y, "tex-dust", {
+      speed: { min: 20, max: 70 },
+      lifespan: 500,
+      quantity: 8,
+      scale: { start: 1.1, end: 0.2 },
+      alpha: { start: 0.7, end: 0 },
+      gravityY: 120,
+      emitting: false,
+    });
+    dust.setDepth(34);
+    dust.explode(8);
+
+    this.time.delayedCall(500, () => {
+      sparks.destroy();
+      heat.destroy();
+      dust.destroy();
+    });
+    sfxImpactClick(Phaser.Math.Clamp(0.35 + relSpeed / 12, 0.3, 1));
+  }
+
+  /** Mid-collapse: pan toward fastest body or mass centroid; ease zoom. */
+  private updateCameraFollow(maxSpeed: number, fastest: TrackedBody | undefined): void {
+    if (this.cameraPhase !== "follow" || this.finalized) return;
+
+    const b = this.building;
+    let tx: number;
+    let ty: number;
+
+    if (fastest && maxSpeed > 1.2) {
+      tx = fastest.img.x;
+      ty = fastest.img.y;
+    } else {
+      // mass-weighted centroid of awake bodies
+      let sx = 0;
+      let sy = 0;
+      let m = 0;
+      for (const t of this.tracked) {
+        const body = matterBody(t.img);
+        if (body.isStatic) continue;
+        sx += t.img.x * t.mass;
+        sy += t.img.y * t.mass;
+        m += t.mass;
+      }
+      if (m > 0) {
+        tx = sx / m;
+        ty = sy / m;
+      } else {
+        tx = b.footprint.x;
+        ty = b.groundY - b.footprint.h / 2;
+      }
+    }
+
+    // Smooth follow so the camera doesn't jitter on every body swap
+    const blend = 0.06;
+    this.camFollowX += (tx - this.camFollowX) * blend;
+    this.camFollowY += (ty - this.camFollowY) * blend;
+    // Keep framing inside the world
+    this.camFollowX = Phaser.Math.Clamp(this.camFollowX, 40, b.worldW - 40);
+    this.camFollowY = Phaser.Math.Clamp(this.camFollowY, 40, b.worldH - 40);
+
+    const cam = this.cameras.main;
+    cam.centerOn(this.camFollowX, this.camFollowY);
+    // Ease zoom toward target (slight pull-back as chaos settles)
+    const zBlend = 0.04;
+    const nextZoom = cam.zoom + (this.camTargetZoom - cam.zoom) * zBlend;
+    cam.setZoom(nextZoom);
+  }
+
+  private beginSettleCamera(): void {
+    this.cameraPhase = "settle";
+    const b = this.building;
+    const cam = this.cameras.main;
+    const cx = b.worldW / 2;
+    const cy = b.worldH / 2 - 10;
+    this.tweens.add({
+      targets: this,
+      camFollowX: cx,
+      camFollowY: cy,
+      duration: 700,
+      ease: "Sine.easeInOut",
+      onUpdate: () => cam.centerOn(this.camFollowX, this.camFollowY),
+    });
+    this.tweens.add({
+      targets: cam,
+      zoom: 1,
+      duration: 750,
+      ease: "Cubic.easeOut",
+      onUpdate: () => cam.centerOn(this.camFollowX, this.camFollowY),
+    });
   }
 
   private applySlowMo(targetScale: number, inMs: number, letterboxAlpha: number): void {
@@ -590,13 +1034,19 @@ export class Collapse extends Phaser.Scene {
     if (this.frameCounter % 20 === 0) this.recentImpacts = Math.max(0, this.recentImpacts - 1);
 
     let maxSpeed = 0;
+    let fastest: TrackedBody | undefined;
     for (const t of this.tracked) {
       const body = matterBody(t.img);
       if (body.isStatic) continue;
-      if (body.speed > maxSpeed) maxSpeed = body.speed;
+      if (body.speed > maxSpeed) {
+        maxSpeed = body.speed;
+        fastest = t;
+      }
     }
     this.updateChaosVisuals(maxSpeed);
     this.checkLargestFloorFall();
+    this.updateFloorJoints();
+    this.updateCameraFollow(maxSpeed, fastest);
 
     if (maxSpeed < SETTLE_VELOCITY_EPS) this.settledFrames++;
     else this.settledFrames = 0;
@@ -621,14 +1071,17 @@ export class Collapse extends Phaser.Scene {
 
   private async finalizeCollapse(): Promise<void> {
     this.finalized = true;
+    this.beginSettleCamera();
     if (this.rumbling) {
       sfxStopDebrisRumble();
       this.rumbling = false;
     }
     for (const d of this.dustLoops) d.stop();
+    this.cleanupDebrisRibbons();
     this.restoreTimeScale(500);
     this.tweens.add({ targets: this.vignette, alpha: 0, duration: 400 });
 
+    // Only tracked building bodies enter the scored snapshot / replay path
     const finalSnapshot = this.tracked.map((t) => ({ id: t.id, x: t.img.x, y: t.img.y, angle: t.img.rotation }));
     const ticksElapsed = Math.round(this.elapsedMs / FIXED_DT_MS);
     const packed = fitReplayToBudget(this.building, this.keyframes);
