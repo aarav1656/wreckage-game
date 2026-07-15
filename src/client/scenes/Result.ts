@@ -390,9 +390,9 @@ export class Result extends Phaser.Scene {
 
     const shareY = bannerY + (isBest || isTop10 ? 6 : 8);
 
-    // Primary viral CTA: copy brag line to clipboard (comments / DMs)
-    const bragBtn = this.add
-      .text(w / 2, shareY, "▸ SHARE BRAG ◂", {
+    // Primary: feed comment (critics: invert CTA hierarchy; clipboard was wrong primary)
+    const shareBtn = this.add
+      .text(w / 2, shareY, "▸ POST TO COMMENTS ◂", {
         fontSize: "15px",
         color: "#0a1f33",
         fontFamily: "monospace",
@@ -407,7 +407,7 @@ export class Result extends Phaser.Scene {
       .setScale(0.85)
       .setAlpha(0);
     this.tweens.add({
-      targets: bragBtn,
+      targets: shareBtn,
       alpha: 1,
       scale: 1,
       duration: 300,
@@ -415,7 +415,7 @@ export class Result extends Phaser.Scene {
       ease: "Back.out",
     });
     this.tweens.add({
-      targets: bragBtn,
+      targets: shareBtn,
       scale: 1.05,
       duration: 700,
       yoyo: true,
@@ -423,13 +423,13 @@ export class Result extends Phaser.Scene {
       ease: "Sine.easeInOut",
       delay: 1200,
     });
-    bragBtn.on("pointerover", () => bragBtn.setStyle({ backgroundColor: "#9fe8fb" }));
-    bragBtn.on("pointerout", () => bragBtn.setStyle({ backgroundColor: "#5fd4f0" }));
-    bragBtn.on("pointerup", () => void this.copyBrag(accuracy, rank));
+    shareBtn.on("pointerover", () => shareBtn.setStyle({ backgroundColor: "#9fe8fb" }));
+    shareBtn.on("pointerout", () => shareBtn.setStyle({ backgroundColor: "#5fd4f0" }));
+    shareBtn.on("pointerup", () => void this.share(accuracy, rank));
 
-    // Secondary: post deep-link comment via server (also copies brag)
-    const shareBtn = this.add
-      .text(w / 2, shareY + 30, "[ POST TO COMMENTS ]", {
+    // Secondary: clipboard fallback for DMs / external paste
+    const bragBtn = this.add
+      .text(w / 2, shareY + 30, "[ COPY BRAG ]", {
         fontSize: "11px",
         color: "#9fe8fb",
         fontFamily: "monospace",
@@ -439,8 +439,8 @@ export class Result extends Phaser.Scene {
       .setDepth(61)
       .setInteractive({ useHandCursor: true })
       .setAlpha(0);
-    this.tweens.add({ targets: shareBtn, alpha: 1, duration: 250, delay: 1100 });
-    shareBtn.on("pointerup", () => void this.share(accuracy, rank));
+    this.tweens.add({ targets: bragBtn, alpha: 1, duration: 250, delay: 1100 });
+    bragBtn.on("pointerup", () => void this.copyBrag(accuracy, rank));
 
     // Big re-run CTA: same building, fresh charge placement (practice / fun loop)
     const againY = shareY + 62;
