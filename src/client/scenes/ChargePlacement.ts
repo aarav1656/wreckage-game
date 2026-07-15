@@ -11,6 +11,7 @@ import { addArtChrome, drawFootprintOutline, pulse, renderBackdrop, renderStatic
 import { DigitReadout } from "../lib/digits";
 import { store } from "../lib/store";
 import { sfxChargePlace, sfxChargeSnap, sfxDetonateCountdown, unlockSfx } from "../lib/sfx";
+import { toast } from "../lib/ui";
 import type { CollapseData } from "./Collapse";
 
 export type ChargePlacementData = {
@@ -20,11 +21,15 @@ export type ChargePlacementData = {
 const TAP_MOVE_THRESHOLD = 6;
 const HOLD_MS = 520;
 const ELASTIC_SNAP = 0.22; // overshoot fraction toward pointer velocity
+const DRAG_MARKER_SCALE = 1.18;
+const IDLE_MARKER_SCALE = 0.83;
+const PLACE_MARKER_PEAK = 1.22;
 
 type MarkerBundle = {
   marker: Phaser.GameObjects.Image;
   ring: Phaser.GameObjects.Image;
   heat: Phaser.GameObjects.Graphics;
+  ringBaseScale: number;
 };
 
 export class ChargePlacement extends Phaser.Scene {
@@ -34,12 +39,18 @@ export class ChargePlacement extends Phaser.Scene {
   private plunger!: Phaser.GameObjects.Image;
   private plungerLabel!: Phaser.GameObjects.Text;
   private holdRing!: Phaser.GameObjects.Graphics;
+  private holdCountText!: Phaser.GameObjects.Text;
+  private dragLine!: Phaser.GameObjects.Graphics;
+  private dragPointer: Phaser.Input.Pointer | undefined;
   private pointerDownPos: { x: number; y: number } | undefined;
   private draggingBundle: MarkerBundle | undefined;
   private detonating = false;
   private holdTimer: Phaser.Time.TimerEvent | undefined;
   private holdStartedAt = 0;
   private holdingPlunger = false;
+  private baseCamZoom = 1;
+  private tipShown = false;
+  private plungerHomeX = 0;
 
   constructor() {
     super("ChargePlacement");
@@ -52,6 +63,9 @@ export class ChargePlacement extends Phaser.Scene {
     this.detonating = false;
     this.holdingPlunger = false;
     this.holdTimer = undefined;
+    this.tipShown = false;
+    this.dragPointer = undefined;
+    this.baseCamZoom = this.cameras.main.zoom;
 
     const b = this.building;
     renderBackdrop(this, b);
@@ -82,11 +96,28 @@ export class ChargePlacement extends Phaser.Scene {
     this.countReadout = new DigitReadout(this, this.scale.width / 2 - 12, 52, "0/3", 1.1);
     this.countReadout.setScrollFactor(0).setDepth(30);
 
-    this.plunger = this.add.image(this.scale.width / 2, this.scale.height - 70, "tex-plunger-idle");
+    this.plungerHomeX = this.scale.width / 2;
+    this.plunger = this.add.image(this.plungerHomeX, this.scale.height - 70, "tex-plunger-idle");
     this.plunger.setScrollFactor(0).setDepth(30).setScale(0.55).setAlpha(0.4);
     this.plunger.setInteractive({ useHandCursor: true });
 
     this.holdRing = this.add.graphics().setScrollFactor(0).setDepth(31).setAlpha(0);
+    this.dragLine = this.add.graphics().setDepth(13).setAlpha(0);
+
+    this.holdCountText = this.add
+      .text(this.scale.width / 2, this.scale.height / 2 - 36, "", {
+        fontSize: "72px",
+        color: "#ffb347",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        stroke: "#1a0a08",
+        strokeThickness: 6,
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(80)
+      .setAlpha(0)
+      .setVisible(false);
 
     this.plunger.on("pointerdown", (p: Phaser.Input.Pointer) => {
       p.event?.stopPropagation?.();
@@ -113,19 +144,25 @@ export class ChargePlacement extends Phaser.Scene {
       this.pointerDownPos = { x: p.worldX, y: p.worldY };
       const hit = this.bundles.find((b) => Phaser.Math.Distance.Between(b.marker.x, b.marker.y, p.worldX, p.worldY) < 28);
       this.draggingBundle = hit;
+      this.dragPointer = hit ? p : undefined;
       if (hit) {
-        // kill idle pulse while dragging
+        // kill idle pulse while dragging; scale up for grab feedback
         this.tweens.killTweensOf(hit.marker);
-        hit.marker.setScale(0.95);
-        hit.ring.setScale(hit.ring.scaleX * 1.05);
+        hit.marker.setScale(DRAG_MARKER_SCALE).setAlpha(1);
+        this.tweens.killTweensOf(hit.ring);
+        hit.ring.setScale(hit.ringBaseScale * 1.08).setAlpha(0.85);
+        this.dragLine.setAlpha(1);
       }
     });
     this.input.on("pointermove", (p: Phaser.Input.Pointer) => {
       if (!this.draggingBundle || !p.isDown) return;
+      this.dragPointer = p;
       const idx = this.bundles.indexOf(this.draggingBundle);
       const clamped = this.clampToWorld(p.worldX, p.worldY);
       this.draggingBundle.marker.setPosition(clamped.x, clamped.y);
+      this.draggingBundle.marker.setScale(DRAG_MARKER_SCALE);
       this.syncBundleVisuals(this.draggingBundle);
+      this.drawRubberBand(this.draggingBundle.marker.x, this.draggingBundle.marker.y, p.worldX, p.worldY);
       const charge = store.charges[idx];
       if (charge) {
         charge.x = clamped.x;
@@ -135,6 +172,8 @@ export class ChargePlacement extends Phaser.Scene {
     this.input.on("pointerup", (p: Phaser.Input.Pointer) => {
       const down = this.pointerDownPos;
       this.pointerDownPos = undefined;
+      this.dragPointer = undefined;
+      this.clearRubberBand();
       const moved = down ? Phaser.Math.Distance.Between(down.x, down.y, p.worldX, p.worldY) : 999;
       const bundle = this.draggingBundle;
       this.draggingBundle = undefined;
@@ -157,10 +196,12 @@ export class ChargePlacement extends Phaser.Scene {
           10,
           this.building.groundY + 30
         );
+        // rubber-band settle: overshoot then Back.out into rest
         this.tweens.add({
           targets: bundle.marker,
           x: ox,
           y: oy,
+          scale: PLACE_MARKER_PEAK * 0.95,
           duration: 90,
           ease: "Sine.easeOut",
           onUpdate: () => this.syncBundleVisuals(bundle),
@@ -169,7 +210,8 @@ export class ChargePlacement extends Phaser.Scene {
               targets: bundle.marker,
               x: target.x,
               y: target.y,
-              duration: 160,
+              scale: IDLE_MARKER_SCALE,
+              duration: 180,
               ease: "Back.out",
               onUpdate: () => this.syncBundleVisuals(bundle),
               onComplete: () => {
@@ -201,12 +243,22 @@ export class ChargePlacement extends Phaser.Scene {
     this.plunger.setTexture("tex-plunger-down");
     this.plungerLabel.setText("HOLD…");
     this.holdRing.setAlpha(1);
+    this.holdCountText.setVisible(true).setText("3").setAlpha(0.95).setScale(0.55);
+
+    // plunger compress: squash down while holding
+    this.tweens.killTweensOf(this.plunger);
     this.tweens.add({
       targets: this.plunger,
-      scale: 0.48,
+      scaleX: 0.62,
+      scaleY: 0.36,
       duration: HOLD_MS,
       ease: "Sine.easeIn",
     });
+
+    // subtle camera zoom-in drama during hold
+    const cam = this.cameras.main;
+    cam.zoomTo(this.baseCamZoom * 1.06, HOLD_MS, "Sine.easeIn", true);
+
     this.holdTimer = this.time.delayedCall(HOLD_MS, () => {
       if (this.holdingPlunger) this.confirmDetonate();
     });
@@ -224,26 +276,58 @@ export class ChargePlacement extends Phaser.Scene {
     this.holdTimer = undefined;
     this.holdRing.clear();
     this.holdRing.setAlpha(0);
+    this.holdCountText.setVisible(false).setAlpha(0).setText("");
     this.tweens.killTweensOf(this.plunger);
     this.plunger.setTexture("tex-plunger-idle");
     this.plunger.setScale(0.55);
     this.plungerLabel.setText(store.charges.length >= 1 ? "HOLD TO DETONATE" : "PLACE A CHARGE");
+    // ease camera back out
+    this.cameras.main.zoomTo(this.baseCamZoom, 160, "Sine.easeOut", true);
     // quick tap still detonates if held past half (mobile fat-finger assist)
     if (wasRelease && held >= HOLD_MS * 0.85) this.confirmDetonate();
   }
 
   override update(): void {
+    // keep rubber band live while drag pointer drifts
+    if (this.draggingBundle && this.dragPointer?.isDown) {
+      this.drawRubberBand(
+        this.draggingBundle.marker.x,
+        this.draggingBundle.marker.y,
+        this.dragPointer.worldX,
+        this.dragPointer.worldY
+      );
+    }
+
     if (!this.holdingPlunger || this.detonating) return;
     const t = Phaser.Math.Clamp((this.time.now - this.holdStartedAt) / HOLD_MS, 0, 1);
     const px = this.plunger.x;
     const py = this.plunger.y;
     this.holdRing.clear();
+    // outer glow ring intensifies as hold progresses
+    this.holdRing.lineStyle(6, 0xc0392b, 0.18 + t * 0.35);
+    this.holdRing.strokeCircle(px, py, 44);
     this.holdRing.lineStyle(4, 0xffb347, 0.9);
     this.holdRing.beginPath();
     this.holdRing.arc(px, py, 36, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t, false);
     this.holdRing.strokePath();
-    this.holdRing.lineStyle(2, 0xc0392b, 0.5);
+    this.holdRing.lineStyle(2, 0xc0392b, 0.55 + t * 0.35);
     this.holdRing.strokeCircle(px, py, 40);
+
+    // countdown digits during hold: 3…2…1
+    const count = t < 0.34 ? "3" : t < 0.67 ? "2" : "1";
+    if (this.holdCountText.text !== count) {
+      this.holdCountText.setText(count);
+      this.holdCountText.setScale(0.5);
+      this.tweens.killTweensOf(this.holdCountText);
+      this.tweens.add({
+        targets: this.holdCountText,
+        scale: 1.15,
+        alpha: 1,
+        duration: 90,
+        ease: "Back.out",
+      });
+    }
+    this.holdCountText.setAlpha(0.75 + t * 0.25);
   }
 
   private isOverHud(p: Phaser.Input.Pointer): boolean {
@@ -259,25 +343,40 @@ export class ChargePlacement extends Phaser.Scene {
     if (ghosts.length === 0) return;
 
     const g = this.add.graphics().setDepth(7);
+    const pulseRings: Phaser.GameObjects.Image[] = [];
+
     for (const c of ghosts) {
       // dashed ring + dim reticle
-      g.lineStyle(1.5, 0x9fe8fb, 0.28);
+      g.lineStyle(1.5, 0x9fe8fb, 0.34);
       g.strokeCircle(c.x, c.y, CHARGE_RADIUS * 0.42);
-      g.lineStyle(1, 0x5fd4f0, 0.18);
+      g.lineStyle(1, 0x5fd4f0, 0.22);
       g.strokeCircle(c.x, c.y, 10);
-      g.fillStyle(0x5fd4f0, 0.12);
+      g.fillStyle(0x5fd4f0, 0.16);
       g.fillCircle(c.x, c.y, 4);
       // crosshair ticks
-      g.lineStyle(1, 0x9fe8fb, 0.35);
+      g.lineStyle(1, 0x9fe8fb, 0.42);
       g.lineBetween(c.x - 14, c.y, c.x - 6, c.y);
       g.lineBetween(c.x + 6, c.y, c.x + 14, c.y);
       g.lineBetween(c.x, c.y - 14, c.x, c.y - 6);
       g.lineBetween(c.x, c.y + 6, c.x, c.y + 14);
+
+      // breathing pulse ring image so the pro placement is hard to miss
+      if (this.textures.exists("tex-radius-ring")) {
+        const ringScale = (CHARGE_RADIUS * 2) / 120;
+        const pr = this.add
+          .image(c.x, c.y, "tex-radius-ring")
+          .setDepth(7)
+          .setAlpha(0.22)
+          .setTint(0x5fd4f0)
+          .setBlendMode(Phaser.BlendModes.ADD)
+          .setScale(ringScale * 0.55);
+        pulseRings.push(pr);
+      }
     }
 
     // connector ghost line through pro positions (placement path silhouette)
     if (ghosts.length >= 2) {
-      g.lineStyle(1, 0x5fd4f0, 0.2);
+      g.lineStyle(1, 0x5fd4f0, 0.24);
       g.beginPath();
       ghosts.forEach((c, i) => {
         if (i === 0) g.moveTo(c.x, c.y);
@@ -297,21 +396,104 @@ export class ChargePlacement extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setDepth(11)
-      .setAlpha(0.75);
+      .setAlpha(0.85);
 
+    // breathe: alpha + slight scale on rings so player notices "beat this"
     this.tweens.add({
-      targets: [g, label],
-      alpha: 0.45,
-      duration: 1100,
+      targets: g,
+      alpha: 0.5,
+      duration: 900,
       yoyo: true,
       repeat: -1,
       ease: "Sine.easeInOut",
     });
+    this.tweens.add({
+      targets: label,
+      alpha: 0.55,
+      scale: 1.06,
+      duration: 900,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+    });
+    if (pulseRings.length > 0) {
+      this.tweens.add({
+        targets: pulseRings,
+        alpha: 0.08,
+        scale: pulseRings[0]!.scaleX * 1.18,
+        duration: 1100,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      });
+    }
   }
 
   private clampToWorld(x: number, y: number): { x: number; y: number } {
     const b = this.building;
     return { x: Phaser.Math.Clamp(x, 10, b.worldW - 10), y: Phaser.Math.Clamp(y, 10, b.groundY + 30) };
+  }
+
+  /** Dashed rubber-band from charge rest to live finger while dragging. */
+  private drawRubberBand(ax: number, ay: number, bx: number, by: number): void {
+    const g = this.dragLine;
+    g.clear();
+    const dist = Phaser.Math.Distance.Between(ax, ay, bx, by);
+    if (dist < 4) return;
+
+    const dx = (bx - ax) / dist;
+    const dy = (by - ay) / dist;
+    const dash = 7;
+    const gap = 5;
+    let traveled = 0;
+    let draw = true;
+    // stretch tint: more orange the farther the pull
+    const stretch = Phaser.Math.Clamp(dist / 90, 0, 1);
+    const col = stretch > 0.55 ? 0xffb347 : 0x9fe8fb;
+    g.lineStyle(2, col, 0.55 + stretch * 0.35);
+
+    while (traveled < dist) {
+      const seg = Math.min(draw ? dash : gap, dist - traveled);
+      const x0 = ax + dx * traveled;
+      const y0 = ay + dy * traveled;
+      const x1 = ax + dx * (traveled + seg);
+      const y1 = ay + dy * (traveled + seg);
+      if (draw) g.lineBetween(x0, y0, x1, y1);
+      traveled += seg;
+      draw = !draw;
+    }
+
+    // fingertip reticle
+    g.lineStyle(1.5, col, 0.7);
+    g.strokeCircle(bx, by, 8);
+    g.fillStyle(col, 0.2);
+    g.fillCircle(bx, by, 3);
+  }
+
+  private clearRubberBand(): void {
+    this.dragLine.clear();
+    this.dragLine.setAlpha(0);
+  }
+
+  /**
+   * Structure density under a blast radius: mass-weighted share of bodies
+   * inside CHARGE_RADIUS, falloff-weighted. 0 empty sky, 1 packed core.
+   */
+  private structureDensityAt(cx: number, cy: number): number {
+    let weighted = 0;
+    const r = CHARGE_RADIUS;
+    const r2 = r * r;
+    for (const body of this.building.bodies) {
+      const dx = body.x - cx;
+      const dy = body.y - cy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > r2) continue;
+      const d = Math.sqrt(d2);
+      const falloff = 1 - d / r;
+      weighted += body.mass * falloff * falloff;
+    }
+    // ~12 mass-units of dense core saturates the heat map
+    return Phaser.Math.Clamp(weighted / 12, 0, 1);
   }
 
   private tryAddMarker(x: number, y: number): void {
@@ -320,7 +502,7 @@ export class ChargePlacement extends Phaser.Scene {
     const charge: Charge = { x: clamped.x, y: clamped.y };
     store.charges.push(charge);
 
-    const marker = this.add.image(clamped.x, clamped.y, "tex-reticle").setDepth(12).setScale(0.4).setAlpha(0);
+    const marker = this.add.image(clamped.x, clamped.y, "tex-reticle").setDepth(12).setScale(0.25).setAlpha(0);
     const ring = this.add
       .image(clamped.x, clamped.y, "tex-radius-ring")
       .setDepth(9)
@@ -328,53 +510,109 @@ export class ChargePlacement extends Phaser.Scene {
       .setBlendMode(Phaser.BlendModes.ADD);
     // scale ring so diameter ≈ 2 * CHARGE_RADIUS
     const ringScale = (CHARGE_RADIUS * 2) / 120;
-    ring.setScale(ringScale * 0.6);
+    ring.setScale(ringScale * 0.35);
 
     const heat = this.add.graphics().setDepth(8);
-    const bundle: MarkerBundle = { marker, ring, heat };
+    const bundle: MarkerBundle = { marker, ring, heat, ringBaseScale: ringScale };
     this.bundles.push(bundle);
     this.drawHeat(bundle);
     this.syncBundleVisuals(bundle);
 
-    // place pop
+    // place pop: bounce scale + ring expand
     this.tweens.add({
       targets: marker,
-      scale: 0.95,
+      scale: PLACE_MARKER_PEAK,
       alpha: 1,
-      duration: 160,
+      duration: 140,
       ease: "Back.out",
-      onComplete: () => this.pulseMarker(bundle),
-    });
-    this.tweens.add({
-      targets: ring,
-      scale: ringScale,
-      alpha: 0.7,
-      duration: 220,
-      ease: "Sine.easeOut",
       onComplete: () => {
         this.tweens.add({
-          targets: ring,
-          scale: ringScale * 1.06,
-          alpha: 0.45,
-          duration: 700,
-          yoyo: true,
-          repeat: -1,
+          targets: marker,
+          scale: IDLE_MARKER_SCALE,
+          duration: 120,
           ease: "Sine.easeInOut",
+          onComplete: () => this.pulseMarker(bundle),
         });
       },
     });
+    this.tweens.add({
+      targets: ring,
+      scale: ringScale * 1.12,
+      alpha: 0.9,
+      duration: 180,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        this.tweens.add({
+          targets: ring,
+          scale: ringScale,
+          alpha: 0.7,
+          duration: 140,
+          ease: "Sine.easeIn",
+          onComplete: () => {
+            this.tweens.add({
+              targets: ring,
+              scale: ringScale * 1.06,
+              alpha: 0.45,
+              duration: 700,
+              yoyo: true,
+              repeat: -1,
+              ease: "Sine.easeInOut",
+            });
+          },
+        });
+      },
+    });
+
+    // one-shot expand ring that washes out (placement shockwave cue)
+    this.spawnPlaceShockwave(clamped.x, clamped.y, ringScale);
+    this.spawnPlaceDust(clamped.x, clamped.y);
 
     sfxChargePlace();
     this.refreshCount();
   }
 
+  private spawnPlaceShockwave(x: number, y: number, ringScale: number): void {
+    if (!this.textures.exists("tex-radius-ring")) return;
+    const wave = this.add
+      .image(x, y, "tex-radius-ring")
+      .setDepth(10)
+      .setAlpha(0.75)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setScale(ringScale * 0.3);
+    this.tweens.add({
+      targets: wave,
+      scale: ringScale * 1.45,
+      alpha: 0,
+      duration: 320,
+      ease: "Cubic.easeOut",
+      onComplete: () => wave.destroy(),
+    });
+  }
+
+  private spawnPlaceDust(x: number, y: number): void {
+    if (!this.textures.exists("tex-dust")) return;
+    const dust = this.add.particles(x, y + 6, "tex-dust", {
+      speed: { min: 18, max: 55 },
+      angle: { min: 200, max: 340 },
+      gravityY: 90,
+      lifespan: 380,
+      scale: { start: 1.5, end: 0.15 },
+      alpha: { start: 0.65, end: 0 },
+      quantity: 1,
+      emitting: false,
+    });
+    dust.setDepth(11);
+    dust.explode(12);
+    this.time.delayedCall(450, () => dust.destroy());
+  }
+
   private pulseMarker(bundle: MarkerBundle): void {
     this.tweens.killTweensOf(bundle.marker);
-    bundle.marker.setScale(0.78).setAlpha(1);
+    bundle.marker.setScale(IDLE_MARKER_SCALE * 0.94).setAlpha(1);
     this.tweens.add({
       targets: bundle.marker,
-      scale: 0.88,
-      alpha: 0.8,
+      scale: IDLE_MARKER_SCALE * 1.06,
+      alpha: 0.82,
       duration: 650,
       yoyo: true,
       repeat: -1,
@@ -392,15 +630,32 @@ export class ChargePlacement extends Phaser.Scene {
     g.clear();
     const cx = bundle.marker.x;
     const cy = bundle.marker.y;
-    // DANGER ZONE radial heat under the charge
+    const density = this.structureDensityAt(cx, cy);
+
+    // color ramp: sparse amber -> packed deep red (danger heat map)
+    const cool = 0xffb347;
+    const hot = 0xc0392b;
+    const core = 0x8b1a12;
+    const baseA = 0.05 + density * 0.12;
+    const stepBoost = 0.018 + density * 0.04;
+
     for (let i = 5; i >= 1; i--) {
       const r = (CHARGE_RADIUS * i) / 5;
-      const a = 0.04 + (6 - i) * 0.028;
-      g.fillStyle(0xc0392b, a);
+      const a = baseA + (6 - i) * stepBoost;
+      // outer rings stay warmer amber; core goes redder with density
+      const col = i <= 2 ? (density > 0.45 ? core : hot) : density > 0.6 ? hot : cool;
+      g.fillStyle(col, Math.min(0.55, a));
       g.fillCircle(cx, cy, r);
     }
-    g.lineStyle(1, 0xffb347, 0.25);
+
+    // sharp danger rim when sitting on dense structure
+    const rimA = 0.22 + density * 0.45;
+    g.lineStyle(1.5 + density * 1.5, density > 0.5 ? hot : cool, rimA);
     g.strokeCircle(cx, cy, CHARGE_RADIUS * 0.55);
+    if (density > 0.35) {
+      g.lineStyle(1, 0xff6b4a, 0.15 + density * 0.25);
+      g.strokeCircle(cx, cy, CHARGE_RADIUS * 0.78);
+    }
   }
 
   private removeBundle(bundle: MarkerBundle): void {
@@ -423,6 +678,56 @@ export class ChargePlacement extends Phaser.Scene {
     if (!this.holdingPlunger && !this.detonating) {
       this.plungerLabel.setText(ready ? "HOLD TO DETONATE" : "PLACE A CHARGE");
     }
+    if (store.charges.length >= MAX_CHARGES && !this.tipShown && !this.detonating) {
+      this.tipShown = true;
+      this.promptPlungerTip();
+    }
+  }
+
+  /** After all 3 charges land: tip toast + plunger shake so detonate is obvious. */
+  private promptPlungerTip(): void {
+    toast("HOLD THE PLUNGER");
+    this.plungerLabel.setText("HOLD THE PLUNGER");
+    this.plungerLabel.setColor("#ffb347");
+    this.tweens.killTweensOf(this.plunger);
+    this.plunger.setX(this.plungerHomeX);
+    this.tweens.add({
+      targets: this.plunger,
+      x: this.plungerHomeX + 5,
+      duration: 45,
+      yoyo: true,
+      repeat: 7,
+      ease: "Sine.easeInOut",
+      onComplete: () => {
+        this.plunger.setX(this.plungerHomeX);
+        // idle ready bounce
+        this.tweens.add({
+          targets: this.plunger,
+          scale: 0.6,
+          duration: 420,
+          yoyo: true,
+          repeat: 2,
+          ease: "Sine.easeInOut",
+          onComplete: () => {
+            if (!this.holdingPlunger && !this.detonating) this.plunger.setScale(0.55);
+          },
+        });
+      },
+    });
+    this.tweens.add({
+      targets: this.plungerLabel,
+      alpha: 0.55,
+      duration: 280,
+      yoyo: true,
+      repeat: 3,
+      onComplete: () => {
+        this.plungerLabel.setAlpha(1);
+        if (!this.holdingPlunger && !this.detonating) {
+          this.plungerLabel.setText("HOLD TO DETONATE");
+          this.plungerLabel.setColor("#e8ecdd");
+        }
+      },
+    });
   }
 
   private confirmDetonate(): void {
@@ -431,12 +736,15 @@ export class ChargePlacement extends Phaser.Scene {
     this.holdingPlunger = false;
     this.holdTimer?.remove(false);
     this.holdRing.clear();
+    this.clearRubberBand();
 
     sfxDetonateCountdown();
     this.plungerLabel.setText("3 · 2 · 1");
     this.plunger.setTexture("tex-plunger-down");
+    this.holdCountText.setVisible(false);
 
     // big squash press
+    this.tweens.killTweensOf(this.plunger);
     this.tweens.add({
       targets: this.plunger,
       scaleX: 0.72,
@@ -449,7 +757,7 @@ export class ChargePlacement extends Phaser.Scene {
     // camera punch zoom into the building mass
     const cam = this.cameras.main;
     const b = this.building;
-    const focusY = b.groundY - (b.floors * 34) * 0.45;
+    const focusY = b.groundY - b.floors * 34 * 0.45;
     cam.pan(b.worldW / 2, focusY, 420, "Sine.easeIn");
     cam.zoomTo(1.18, 420, "Sine.easeIn");
     cam.shake(160, 0.012);
