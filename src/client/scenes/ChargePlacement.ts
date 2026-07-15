@@ -88,7 +88,7 @@ export class ChargePlacement extends Phaser.Scene {
     this.footprintOutline = drawFootprintOutline(this, b);
     this.allChargesInside = false;
     this.applyFootprintPulse(false);
-    this.drawProGhostHints();
+    // Ghost rings drawn after hydrate (friend/LB real charges, else pro hint)
 
     // unlock audio on first touch anywhere
     this.input.once("pointerdown", () => unlockSfx());
@@ -144,8 +144,13 @@ export class ChargePlacement extends Phaser.Scene {
       });
     });
 
-    // Rival score line from daily board when someone has a real %
-    void this.hydrateRivalTarget();
+    // Friend/LB real charge ghost when available; else PRO HINT rings
+    void this.hydrateRivalTarget().then(() => {
+      if (this.proGhostCharges.length === 0) {
+        this.proGhostCharges = inventProGhostCharges(this.building, MAX_CHARGES);
+      }
+      this.drawProGhostHints(!!store.beatUsername, store.beatUsername ?? undefined);
+    });
 
     this.countReadout = new DigitReadout(this, this.scale.width / 2 - 12, 52, "0/3", 1.1);
     this.countReadout.setScrollFactor(0).setDepth(30);
@@ -411,14 +416,56 @@ export class ChargePlacement extends Phaser.Scene {
     sfxChargePlace();
   }
 
-  /** Daily leaderboard top as spite target (score ghost, not charge replay). */
+  /**
+   * Prefer real friend/rival charges from GET /api/ghost; else LB spite line;
+   * else pro-hint rings only.
+   */
   private async hydrateRivalTarget(): Promise<void> {
+    const beat =
+      store.beatUsername ??
+      (() => {
+        try {
+          return localStorage.getItem("wreckage_beat_user");
+        } catch {
+          return null;
+        }
+      })();
+
+    if (beat) {
+      try {
+        const ghost = await api.ghost(beat);
+        if (ghost.charges?.length) {
+          this.proGhostCharges = ghost.charges.map((c) => ({ x: c.x, y: c.y }));
+          store.beatUsername = beat;
+          if (this.subtitleText?.active) {
+            this.subtitleText.setText(
+              `BEAT u/${beat} · ${Math.round(ghost.accuracy)}%  ·  REAL GHOST RINGS`
+            );
+            this.subtitleText.setColor("#ffb347");
+          }
+          return;
+        }
+      } catch (err) {
+        console.error("[ChargePlacement] friend ghost failed:", err);
+      }
+    }
+
     try {
       const lb = await api.leaderboard("daily");
       const top = lb.top?.[0];
       if (!top || typeof top.accuracy !== "number") return;
       const me = lb.me?.username;
       if (me && top.username === me) return;
+      // Try real ghost of LB leader; fall back to score line only
+      try {
+        const ghost = await api.ghost(top.username);
+        if (ghost.charges?.length) {
+          this.proGhostCharges = ghost.charges.map((c) => ({ x: c.x, y: c.y }));
+          store.beatUsername = top.username;
+        }
+      } catch {
+        /* leader may not have charges stored yet (old replays) */
+      }
       const line = `BEAT u/${top.username} · ${Math.round(top.accuracy)}%`;
       if (this.subtitleText?.active) {
         this.subtitleText.setText(`${line}  ·  DROP INSIDE THE LINE`);
@@ -430,10 +477,9 @@ export class ChargePlacement extends Phaser.Scene {
   }
 
   /**
-   * Translucent ghost outline of a deterministic "pro" charge placement.
-   * Visual-only skill guide (labeled PRO HINT, not a real player).
+   * Translucent ghost outline: PRO HINT (synthetic) or REAL friend/rival charges.
    */
-  private drawProGhostHints(): void {
+  private drawProGhostHints(isRealRival = false, rivalName?: string, rivalAcc?: number): void {
     const ghosts = this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, MAX_CHARGES);
     this.proGhostCharges = ghosts;
     if (ghosts.length === 0) return;
@@ -482,10 +528,14 @@ export class ChargePlacement extends Phaser.Scene {
     }
 
     const first = ghosts[0]!;
+    const tag =
+      isRealRival && rivalName
+        ? `u/${rivalName}${rivalAcc != null ? ` ${Math.round(rivalAcc)}%` : ""}`.slice(0, 18)
+        : "PRO HINT";
     const label = this.add
-      .text(first.x, first.y - 22, "PRO HINT", {
+      .text(first.x, first.y - 22, tag, {
         fontSize: "9px",
-        color: "#9fe8fb",
+        color: isRealRival ? "#ffb347" : "#9fe8fb",
         fontFamily: "monospace",
         backgroundColor: "#0a1f3399",
         padding: { x: 4, y: 2 },

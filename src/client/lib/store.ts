@@ -11,6 +11,8 @@ import type { Charge, ReplayKeyframe } from "../../shared/types";
 class Store {
   init: InitResponse | undefined;
   charges: Charge[] = [];
+  /** When set, ChargePlacement draws this player's real charge ghost. */
+  beatUsername: string | null = null;
   /** set by Collapse right before POSTing /api/detonate, read by Result */
   lastResult:
     | {

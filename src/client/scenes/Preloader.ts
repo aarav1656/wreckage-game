@@ -36,6 +36,12 @@ export class Preloader extends Phaser.Scene {
     buildTextures(this);
     buildDigitAtlas(this);
 
+    // Friend ghost deep link: ?beat=username loads their charge rings on placement.
+    const beat = new URLSearchParams(window.location.search).get("beat");
+    if (beat && /^[A-Za-z0-9_-]{2,32}$/.test(beat.replace(/^u\//i, ""))) {
+      store.beatUsername = beat.replace(/^u\//i, "");
+    }
+
     const deepLink = this.parseReplayDeepLink();
     if (deepLink) {
       try {

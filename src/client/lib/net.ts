@@ -55,4 +55,14 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
+  /** Real charge layout from a rival's completed detonation today. */
+  ghost(username: string): Promise<{
+    ok: true;
+    username: string;
+    date: string;
+    accuracy: number;
+    charges: Array<{ x: number; y: number }>;
+  }> {
+    return jsonFetch(`/api/ghost/${encodeURIComponent(username)}`);
+  },
 };

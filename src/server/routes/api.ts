@@ -163,6 +163,26 @@ api.post("/challenge", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// GET /api/ghost/:username — real charge placement from today's attempt
+// ---------------------------------------------------------------------------
+
+api.get("/ghost/:username", async (c) => {
+  const target = c.req.param("username").trim().replace(/^u\//i, "");
+  if (!target || !/^[A-Za-z0-9_-]{2,32}$/.test(target)) return reject(c, "BAD_USERNAME", 400);
+  const date = isoDateUtc();
+  const stored = await getReplay(date, target);
+  if (!stored) return reject(c, "GHOST_NOT_FOUND", 404);
+  const charges = stored.charges ?? [];
+  return c.json({
+    ok: true as const,
+    username: target,
+    date,
+    accuracy: stored.accuracy,
+    charges,
+  });
+});
+
+// ---------------------------------------------------------------------------
 // POST /api/detonate
 // ---------------------------------------------------------------------------
 
@@ -221,7 +241,13 @@ api.post("/detonate", async (c) => {
   await recordDailyScore(date, username, accuracy);
   const bestAccuracyEver = await recordAllTimeBestIfHigher(username, accuracy);
   const streak = await bumpStreak(username, date, yesterday);
-  await saveReplay(date, username, { username, accuracy, replay, ts: Date.now() });
+  await saveReplay(date, username, {
+    username,
+    accuracy,
+    replay,
+    ts: Date.now(),
+    charges: charges.map((c) => ({ x: c.x, y: c.y })),
+  });
 
   const [rank, attemptsTodayCount] = await Promise.all([rankOf(scoresKey(date), username), attemptsToday(date)]);
 

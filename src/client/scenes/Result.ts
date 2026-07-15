@@ -166,8 +166,18 @@ export class Result extends Phaser.Scene {
       useServer: true,
       hookFor: (target) =>
         `I dropped today's tower at ${acc}%. Can you beat me, u/${target}?`,
-      onResolved: (_target, _text, posted) => {
-        toast(posted ? "Dare posted to comments." : "Dare copied. Paste it for your friend.");
+      onResolved: (target, _text, posted) => {
+        try {
+          localStorage.setItem("wreckage_beat_user", target);
+        } catch {
+          /* ignore */
+        }
+        store.beatUsername = target;
+        toast(
+          posted
+            ? "Dare posted. Your friend can open with real ghost rings."
+            : "Dare copied. They will see your charge ghost when they play."
+        );
       },
     });
   }

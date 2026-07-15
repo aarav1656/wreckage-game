@@ -143,6 +143,8 @@ export interface StoredReplay {
   accuracy: number;
   replay: PackedReplay;
   ts: number;
+  /** Charge placement for rival ghost rings (friend beat path). */
+  charges?: Array<{ x: number; y: number }>;
 }
 
 export async function saveReplay(date: string, userId: string, rec: StoredReplay): Promise<void> {
