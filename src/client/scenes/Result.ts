@@ -389,14 +389,16 @@ export class Result extends Phaser.Scene {
     }
 
     const shareY = bannerY + (isBest || isTop10 ? 6 : 8);
-    const shareBtn = this.add
-      .text(w / 2, shareY, "▸ SHARE YOUR WRECK ◂", {
-        fontSize: "14px",
+
+    // Primary viral CTA: copy brag line to clipboard (comments / DMs)
+    const bragBtn = this.add
+      .text(w / 2, shareY, "▸ SHARE BRAG ◂", {
+        fontSize: "15px",
         color: "#0a1f33",
         fontFamily: "monospace",
         fontStyle: "bold",
         backgroundColor: "#5fd4f0",
-        padding: { x: 16, y: 8 },
+        padding: { x: 18, y: 9 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
@@ -405,7 +407,7 @@ export class Result extends Phaser.Scene {
       .setScale(0.85)
       .setAlpha(0);
     this.tweens.add({
-      targets: shareBtn,
+      targets: bragBtn,
       alpha: 1,
       scale: 1,
       duration: 300,
@@ -413,20 +415,21 @@ export class Result extends Phaser.Scene {
       ease: "Back.out",
     });
     this.tweens.add({
-      targets: shareBtn,
-      scale: 1.04,
+      targets: bragBtn,
+      scale: 1.05,
       duration: 700,
       yoyo: true,
       repeat: -1,
       ease: "Sine.easeInOut",
       delay: 1200,
     });
-    shareBtn.on("pointerover", () => shareBtn.setStyle({ backgroundColor: "#9fe8fb" }));
-    shareBtn.on("pointerout", () => shareBtn.setStyle({ backgroundColor: "#5fd4f0" }));
-    shareBtn.on("pointerup", () => void this.share(accuracy, rank));
+    bragBtn.on("pointerover", () => bragBtn.setStyle({ backgroundColor: "#9fe8fb" }));
+    bragBtn.on("pointerout", () => bragBtn.setStyle({ backgroundColor: "#5fd4f0" }));
+    bragBtn.on("pointerup", () => void this.copyBrag(accuracy, rank));
 
-    const bragBtn = this.add
-      .text(w / 2, shareY + 28, "[ COPY BRAG LINE ]", {
+    // Secondary: post deep-link comment via server (also copies brag)
+    const shareBtn = this.add
+      .text(w / 2, shareY + 30, "[ POST TO COMMENTS ]", {
         fontSize: "11px",
         color: "#9fe8fb",
         fontFamily: "monospace",
@@ -436,8 +439,46 @@ export class Result extends Phaser.Scene {
       .setDepth(61)
       .setInteractive({ useHandCursor: true })
       .setAlpha(0);
-    this.tweens.add({ targets: bragBtn, alpha: 1, duration: 250, delay: 1100 });
-    bragBtn.on("pointerup", () => void this.copyBrag(accuracy, rank));
+    this.tweens.add({ targets: shareBtn, alpha: 1, duration: 250, delay: 1100 });
+    shareBtn.on("pointerup", () => void this.share(accuracy, rank));
+
+    // Big re-run CTA: same building, fresh charge placement (practice / fun loop)
+    const againY = shareY + 62;
+    const againBtn = this.add
+      .text(w / 2, againY, "▸ DEMOLISH AGAIN ◂", {
+        fontSize: "16px",
+        color: "#1a0a08",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        backgroundColor: "#ffb347",
+        padding: { x: 20, y: 10 },
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(62)
+      .setInteractive({ useHandCursor: true })
+      .setScale(0.7)
+      .setAlpha(0);
+    this.tweens.add({
+      targets: againBtn,
+      alpha: 1,
+      scale: 1,
+      duration: 360,
+      delay: 1300,
+      ease: "Back.out",
+    });
+    this.tweens.add({
+      targets: againBtn,
+      scale: 1.06,
+      duration: 780,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+      delay: 1700,
+    });
+    againBtn.on("pointerover", () => againBtn.setStyle({ backgroundColor: "#ffd080" }));
+    againBtn.on("pointerout", () => againBtn.setStyle({ backgroundColor: "#ffb347" }));
+    againBtn.on("pointerup", () => this.demolishAgain());
 
     const lbBtn = this.add
       .text(w - 20, this.scale.height - 20, "[ LEADERBOARD ]", { fontSize: "12px", color: "#5fd4f0", fontFamily: "monospace" })
@@ -446,6 +487,96 @@ export class Result extends Phaser.Scene {
       .setDepth(61)
       .setInteractive({ useHandCursor: true });
     lbBtn.on("pointerup", () => this.scene.start("Leaderboard", {}));
+
+    // Celebration dust + confetti after count-up peaks
+    this.time.delayedCall(Math.min(1000, countDur * 0.85), () => this.burstResultConfetti(accuracy, isTop10 || isBest));
+  }
+
+  /** Practice loop: same daily building, new charge placement. */
+  private demolishAgain(): void {
+    unlockSfx();
+    const building = this.building ?? store.init?.building;
+    if (!building) {
+      toast("Building data missing. Retry from the splash.");
+      return;
+    }
+    store.charges = [];
+    // Keep lastResult / style for scored day; practice re-runs stay local fun.
+    this.scene.start("ChargePlacement", { building });
+  }
+
+  private burstResultConfetti(accuracy: number, celebrateHard: boolean): void {
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const cx = w / 2;
+    const cy = 120;
+    const hasConfetti = this.textures.exists("tex-confetti");
+    const hasDust = this.textures.exists("tex-dust");
+    const hasSpark = this.textures.exists("tex-spark");
+    const amount = celebrateHard ? 28 : accuracy >= 50 ? 18 : 12;
+
+    if (hasConfetti) {
+      const confetti = this.add.particles(cx, cy, "tex-confetti", {
+        speed: { min: 80, max: 260 },
+        angle: { min: 200, max: 340 },
+        lifespan: { min: 900, max: 1600 },
+        scale: { start: 1.1, end: 0.2 },
+        rotate: { min: 0, max: 360 },
+        gravityY: 280,
+        quantity: amount,
+        emitting: false,
+      });
+      confetti.setScrollFactor(0).setDepth(75);
+      confetti.explode(amount);
+      this.time.delayedCall(1800, () => confetti.destroy());
+    }
+
+    if (hasDust) {
+      const dust = this.add.particles(cx, cy + 20, "tex-dust", {
+        speed: { min: 20, max: 90 },
+        angle: { min: 240, max: 300 },
+        lifespan: { min: 700, max: 1400 },
+        scale: { start: 1.4, end: 0.1 },
+        alpha: { start: 0.7, end: 0 },
+        gravityY: 40,
+        quantity: 14,
+        emitting: false,
+      });
+      dust.setScrollFactor(0).setDepth(74);
+      dust.explode(14);
+      this.time.delayedCall(1600, () => dust.destroy());
+    }
+
+    if (hasSpark && celebrateHard) {
+      const sparks = this.add.particles(cx, cy, "tex-spark", {
+        speed: { min: 60, max: 200 },
+        angle: { min: 180, max: 360 },
+        lifespan: 700,
+        scale: { start: 0.9, end: 0 },
+        blendMode: Phaser.BlendModes.ADD,
+        quantity: 16,
+        emitting: false,
+      });
+      sparks.setScrollFactor(0).setDepth(76);
+      sparks.explode(16);
+      this.time.delayedCall(900, () => sparks.destroy());
+    }
+
+    // Continuous soft dust drift while on Result (subtle, not spam)
+    if (hasDust) {
+      const drift = this.add.particles(cx, h * 0.35, "tex-dust", {
+        x: { min: -w * 0.4, max: w * 0.4 },
+        y: { min: -40, max: 80 },
+        speedY: { min: 8, max: 28 },
+        speedX: { min: -12, max: 12 },
+        lifespan: 2800,
+        scale: { start: 0.7, end: 0.1 },
+        alpha: { start: 0.28, end: 0 },
+        frequency: 180,
+        quantity: 1,
+      });
+      drift.setScrollFactor(0).setDepth(55);
+    }
   }
 
   private bragLine(accuracy: number, rank: number): string {

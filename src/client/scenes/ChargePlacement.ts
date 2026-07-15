@@ -122,7 +122,11 @@ export class ChargePlacement extends Phaser.Scene {
     this.plunger.on("pointerdown", (p: Phaser.Input.Pointer) => {
       p.event?.stopPropagation?.();
       unlockSfx();
-      if (this.detonating || store.charges.length < 1) return;
+      if (this.detonating) return;
+      if (store.charges.length < 1) {
+        this.rejectEmptyPlunger();
+        return;
+      }
       this.beginHold();
     });
     this.plunger.on("pointerup", () => this.cancelHold(true));
@@ -730,8 +734,48 @@ export class ChargePlacement extends Phaser.Scene {
     });
   }
 
+  /** Empty plunger: block detonate, toast + shake so the player places first. */
+  private rejectEmptyPlunger(): void {
+    toast("PLACE A CHARGE FIRST");
+    this.plungerLabel.setText("PLACE A CHARGE FIRST");
+    this.plungerLabel.setColor("#ff6b35");
+    this.cameras.main.shake(140, 0.012);
+    this.tweens.killTweensOf(this.plunger);
+    this.plunger.setX(this.plungerHomeX);
+    this.tweens.add({
+      targets: this.plunger,
+      x: this.plungerHomeX + 7,
+      duration: 45,
+      yoyo: true,
+      repeat: 5,
+      ease: "Sine.easeInOut",
+      onComplete: () => {
+        this.plunger.setX(this.plungerHomeX);
+        if (!this.holdingPlunger && !this.detonating) this.plunger.setScale(0.55);
+      },
+    });
+    this.tweens.add({
+      targets: this.plungerLabel,
+      alpha: 0.45,
+      duration: 90,
+      yoyo: true,
+      repeat: 3,
+      onComplete: () => {
+        this.plungerLabel.setAlpha(1);
+        if (!this.holdingPlunger && !this.detonating && store.charges.length < 1) {
+          this.plungerLabel.setText("PLACE A CHARGE");
+          this.plungerLabel.setColor("#e8ecdd");
+        }
+      },
+    });
+  }
+
   private confirmDetonate(): void {
-    if (this.detonating || store.charges.length < 1) return;
+    if (this.detonating) return;
+    if (store.charges.length < 1) {
+      this.rejectEmptyPlunger();
+      return;
+    }
     this.detonating = true;
     this.holdingPlunger = false;
     this.holdTimer?.remove(false);
