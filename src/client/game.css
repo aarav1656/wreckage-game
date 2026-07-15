@@ -21,19 +21,19 @@ body {
   touch-action: none;
 }
 
-/* Result overlay: crest + friend dare above canvas controls */
+/* Result overlay: crest + friend dare parked low so score/missions stay readable */
 .result-social {
   position: fixed;
   left: 50%;
   transform: translateX(-50%);
-  /* Under secondary CTAs, clear of tomorrow teaser + scrub */
-  top: clamp(188px, 30vh, 240px);
-  width: min(340px, calc(100vw - 28px));
+  bottom: clamp(88px, 16vh, 130px);
+  top: auto;
+  width: min(320px, calc(100vw - 28px));
   z-index: 40;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   pointer-events: none;
   font-family: "Courier New", ui-monospace, monospace;
 }

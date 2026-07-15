@@ -1225,7 +1225,7 @@ export class Collapse extends Phaser.Scene {
     store.lastKeyframes = unpackReplay(this.building, packed);
     store.lastSettleMs = this.elapsedMs;
 
-    // Local accuracy for style stamp (server remains authoritative for rank/score)
+    // Local accuracy always. Result never shows a blank 0% if the network flakes.
     const localAccuracy = computeAccuracy(this.building, finalSnapshot);
     let style = assignCollapseStyle({
       accuracy: localAccuracy,
@@ -1234,6 +1234,20 @@ export class Collapse extends Phaser.Scene {
     });
     store.lastCollapseStyle = style;
     this.showStyleStamp(style);
+
+    // Optimistic local result so Result HUD has numbers even if POST fails
+    store.lastResult = {
+      accuracy: localAccuracy,
+      rank: 0,
+      replayId: `local:${Date.now()}`,
+      streak: store.init?.streak ?? 0,
+      attemptsToday: (store.init?.attemptsToday ?? 0) + 1,
+      bestAccuracyEver: Math.max(store.init?.bestAccuracyEver ?? 0, localAccuracy),
+      runAccuracy: localAccuracy,
+      improved: true,
+      previousBest: store.init?.myAccuracy ?? 0,
+      localOnly: true,
+    };
 
     const init = store.init;
     if (!init) {
@@ -1252,18 +1266,30 @@ export class Collapse extends Phaser.Scene {
 
     try {
       const res = await api.detonate(body);
-      store.lastResult = res;
-      // Re-stamp with server accuracy if it differs (rare, anti-cheat edge)
+      store.lastResult = { ...res, localOnly: false };
+      // Prefer runAccuracy for the style stamp so this collapse is named honestly
+      const stampAcc = res.runAccuracy ?? res.accuracy;
       style = assignCollapseStyle({
-        accuracy: res.accuracy,
+        accuracy: stampAcc,
         settleMs: this.elapsedMs,
         charges: this.charges,
       });
       store.lastCollapseStyle = style;
+      if (res.improved) {
+        store.init = {
+          ...init,
+          attempted: true,
+          myAccuracy: res.accuracy,
+          myRank: res.rank,
+          streak: res.streak,
+          attemptsToday: res.attemptsToday,
+          bestAccuracyEver: res.bestAccuracyEver,
+        };
+      }
     } catch (err) {
       console.error("[Collapse] detonate failed:", err);
-      toast("Could not submit your result. Showing local estimate.");
-      store.lastResult = undefined;
+      toast("Could not submit rank. Showing your local score.");
+      // keep optimistic lastResult
     }
 
     // Hold the style stamp long enough to read / clip, then Result

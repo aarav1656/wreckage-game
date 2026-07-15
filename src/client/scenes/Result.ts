@@ -11,6 +11,16 @@ import {
   viralShareLine,
   type CollapseStyle,
 } from "../../shared/collapseStyle";
+import {
+  coachingTip,
+  demolitionPoints,
+  missionsCleared,
+  nextMission,
+  starGlyphs,
+  starsFromAccuracy,
+  stylePointBonus,
+  DAILY_MISSIONS,
+} from "../../shared/rewards";
 import { ReplayPlayer } from "../lib/replayPlayer";
 import { renderBackdrop, drawFootprintOutline } from "../lib/buildingView";
 import { ensureChipTexture } from "../lib/textures";
@@ -97,8 +107,10 @@ export class Result extends Phaser.Scene {
       }
       this.building = init.building;
       keyframes = store.lastKeyframes;
-      accuracy = store.lastResult?.accuracy ?? 0;
-      rank = store.lastResult?.rank ?? 0;
+      // Prefer this-run accuracy for the hero number; best-of-day is labeled separately.
+      const lr = store.lastResult;
+      accuracy = lr?.runAccuracy ?? lr?.accuracy ?? init.myAccuracy ?? 0;
+      rank = lr?.rank ?? init.myRank ?? 0;
     }
 
     this.style =
@@ -299,14 +311,35 @@ export class Result extends Phaser.Scene {
 
   private buildHud(accuracy: number, rank: number): void {
     const w = this.scale.width;
-    this.add.image(w / 2, 46, "tex-hud-plate").setScrollFactor(0).setDepth(60).setDisplaySize(w, 92);
+    const lr = store.lastResult;
+    const bestToday = lr?.accuracy ?? accuracy;
+    const runAcc = Math.round(lr?.runAccuracy ?? accuracy);
+    const displayAcc = Math.round(accuracy);
+    const stars = starsFromAccuracy(runAcc);
+    const pts = demolitionPoints({
+      accuracy: runAcc,
+      stars,
+      styleBonus: stylePointBonus(this.style.id),
+      improvedBest: !!lr?.improved,
+    });
+    const cleared = missionsCleared(Math.max(runAcc, bestToday));
+    const next = nextMission(Math.max(runAcc, bestToday));
+    const tip = coachingTip({ accuracy: runAcc, styleId: this.style.id });
+    const isBest = this.isPersonalBest(runAcc) || !!lr?.improved;
+    const isTop10 = rank > 0 && rank <= 10;
+    const localOnly = !!lr?.localOnly;
 
-    this.add.text(24, 14, "ACCURACY", { fontSize: "10px", color: "#9fe8fb", fontFamily: "monospace" }).setScrollFactor(0).setDepth(61);
-    const accReadout = new DigitReadout(this, 24, 34, "0%", 1.6).setScrollFactor(0).setDepth(61);
-    const countDur = Math.min(1600, 450 + accuracy * 14);
+    this.add.image(w / 2, 52, "tex-hud-plate").setScrollFactor(0).setDepth(60).setDisplaySize(w, 108);
+
+    this.add
+      .text(20, 10, "THIS RUN", { fontSize: "9px", color: "#6a8fa6", fontFamily: "monospace" })
+      .setScrollFactor(0)
+      .setDepth(61);
+    const accReadout = new DigitReadout(this, 20, 28, "0%", 1.55).setScrollFactor(0).setDepth(61);
+    const countDur = Math.min(1400, 400 + displayAcc * 12);
     this.tweens.addCounter({
       from: 0,
-      to: accuracy,
+      to: displayAcc,
       duration: countDur,
       ease: "Cubic.easeOut",
       onUpdate: (tw) => {
@@ -314,181 +347,228 @@ export class Result extends Phaser.Scene {
         accReadout.setText(`${v}%`);
       },
       onComplete: () => {
-        this.tweens.add({
-          targets: accReadout,
-          scale: 1.12,
-          duration: 120,
-          yoyo: true,
-          ease: "Back.out",
-        });
-        this.cameras.main.shake(60, 0.004);
+        this.tweens.add({ targets: accReadout, scale: 1.1, duration: 110, yoyo: true, ease: "Back.out" });
+        this.cameras.main.shake(50, 0.004);
       },
     });
 
-    this.add.text(w - 110, 14, "RANK", { fontSize: "10px", color: "#9fe8fb", fontFamily: "monospace" }).setScrollFactor(0).setDepth(61);
-    const rankReadout = new DigitReadout(this, w - 110, 34, rank > 0 ? `${rank}` : "-", 1.4)
+    // Stars + points: the actual "reward" players look for
+    const starsText = this.add
+      .text(w / 2, 22, starGlyphs(0), {
+        fontSize: "20px",
+        color: "#f0c14a",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+      })
+      .setOrigin(0.5, 0)
       .setScrollFactor(0)
-      .setDepth(61)
-      .setScale(0.2)
+      .setDepth(62)
       .setAlpha(0);
     this.tweens.add({
-      targets: rankReadout,
-      scale: 1.25,
+      targets: starsText,
       alpha: 1,
-      duration: 400,
-      delay: 480,
-      ease: "Back.out",
-      onComplete: () => {
-        this.tweens.add({ targets: rankReadout, scale: 1, duration: 130 });
+      duration: 280,
+      delay: 320,
+      onStart: () => starsText.setText(starGlyphs(stars)),
+    });
+
+    const ptsLabel = this.add
+      .text(w / 2, 48, "0 PTS", {
+        fontSize: "16px",
+        color: "#5fd4f0",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        stroke: "#061420",
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(62);
+    this.tweens.addCounter({
+      from: 0,
+      to: pts,
+      duration: countDur + 200,
+      ease: "Cubic.easeOut",
+      onUpdate: (tw) => {
+        const v = Math.round(tw.getValue() ?? 0);
+        ptsLabel.setText(`${v} PTS`);
       },
     });
 
-    const isBest = this.isPersonalBest(accuracy);
-    const isTop10 = rank > 0 && rank <= 10;
+    this.add
+      .text(w - 18, 10, "RANK", { fontSize: "9px", color: "#6a8fa6", fontFamily: "monospace" })
+      .setOrigin(1, 0)
+      .setScrollFactor(0)
+      .setDepth(61);
+    const rankStr = rank > 0 ? `#${rank}` : localOnly ? "…" : "-";
+    this.add
+      .text(w - 18, 28, rankStr, {
+        fontSize: "22px",
+        color: "#9fe8fb",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+      })
+      .setOrigin(1, 0)
+      .setScrollFactor(0)
+      .setDepth(61);
 
-    // Style stamp (giant, angled)
-    const styleY = 78;
-    const styleStamp = this.add
+    // Best-of-day line when practice improved or differed
+    if (bestToday !== runAcc || (lr?.previousBest != null && lr.previousBest > 0)) {
+      const bestLine =
+        bestToday > runAcc
+          ? `BEST TODAY ${bestToday}%  ·  this run ${runAcc}%`
+          : lr?.improved
+            ? `NEW BEST TODAY ${bestToday}%`
+            : `BEST TODAY ${bestToday}%`;
+      this.add
+        .text(w / 2, 72, bestLine, {
+          fontSize: "10px",
+          color: lr?.improved ? "#f0c14a" : "#6fe0ff",
+          fontFamily: "monospace",
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(61);
+    }
+
+    // Style stamp
+    const styleY = 92;
+    this.add
       .text(w / 2, styleY, this.style.title, {
-        fontSize: this.style.title.length > 18 ? "13px" : "15px",
+        fontSize: this.style.title.length > 18 ? "12px" : "14px",
         color: this.style.color,
         fontFamily: "monospace",
         fontStyle: "bold",
         stroke: "#061420",
         strokeThickness: 4,
         backgroundColor: "#0a1f33cc",
-        padding: { x: 10, y: 4 },
+        padding: { x: 10, y: 3 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(63)
-      .setAngle(-5)
-      .setScale(0.3)
-      .setAlpha(0);
-    this.tweens.add({
-      targets: styleStamp,
-      scale: 1.08,
-      alpha: 1,
-      duration: 380,
-      delay: 350,
-      ease: "Back.out",
-      onComplete: () => {
-        this.tweens.add({ targets: styleStamp, scale: 1, duration: 120 });
-      },
-    });
+      .setAngle(-4);
+
+    // Daily mission levels (the missing "levels" layer)
+    let missionY = 112;
+    this.add
+      .text(w / 2, missionY, "TODAY'S LEVELS", {
+        fontSize: "9px",
+        color: "#6a8fa6",
+        fontFamily: "monospace",
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(61);
+    missionY += 14;
+    for (const m of DAILY_MISSIONS) {
+      const done = cleared.some((c) => c.id === m.id);
+      const line = `${done ? "✓" : "○"}  ${m.label}  ${m.threshold}%+`;
+      this.add
+        .text(w / 2, missionY, line, {
+          fontSize: "11px",
+          color: done ? "#3dce7a" : "#6a8fa6",
+          fontFamily: "monospace",
+          fontStyle: done ? "bold" : "normal",
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(61);
+      missionY += 15;
+    }
+
+    if (next) {
+      this.add
+        .text(w / 2, missionY + 2, `Next: ${next.label} (${next.threshold}%+)`, {
+          fontSize: "10px",
+          color: "#ffb347",
+          fontFamily: "monospace",
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(61);
+      missionY += 16;
+    }
+
+    // Coaching tip (always give a path forward)
+    const tipText = this.add
+      .text(w / 2, missionY + 6, tip, {
+        fontSize: "10px",
+        color: "#c7cdb8",
+        fontFamily: "monospace",
+        align: "center",
+        wordWrap: { width: w - 36 },
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(61);
+    missionY = tipText.y + tipText.height + 10;
 
     this.time.delayedCall(Math.min(900, countDur * 0.7), () => {
       unlockSfx();
-      if (isTop10) sfxResultFanfare("top10");
-      else if (accuracy >= 60 || isBest) sfxResultFanfare("great");
+      if (stars >= 3 || isTop10) sfxResultFanfare("top10");
+      else if (stars >= 2 || isBest) sfxResultFanfare("great");
       else sfxResultFanfare("ok");
     });
 
-    let bannerY = 100;
-    if (isBest) {
-      const bestBanner = this.add
-        .text(w / 2, bannerY, "★ BEST COLLAPSE ★", {
-          fontSize: "14px",
+    let bannerY = missionY;
+    if (isBest || lr?.improved) {
+      this.add
+        .text(w / 2, bannerY, lr?.improved ? "★ NEW PERSONAL BEST ★" : "★ BEST COLLAPSE ★", {
+          fontSize: "13px",
           color: "#f0c14a",
           fontFamily: "monospace",
           fontStyle: "bold",
           backgroundColor: "#3a2a0a",
-          padding: { x: 12, y: 4 },
+          padding: { x: 10, y: 3 },
         })
         .setOrigin(0.5)
         .setScrollFactor(0)
-        .setDepth(63)
-        .setScale(0.3)
-        .setAlpha(0);
-      this.tweens.add({
-        targets: bestBanner,
-        scale: 1.12,
-        alpha: 1,
-        duration: 420,
-        delay: 700,
-        ease: "Back.out",
-        onComplete: () => {
-          this.tweens.add({ targets: bestBanner, scale: 1, duration: 140, yoyo: true, repeat: 2 });
-        },
-      });
-      bannerY = 122;
+        .setDepth(63);
+      bannerY += 22;
     } else if (isTop10) {
-      const banner = this.add
+      this.add
         .text(w / 2, bannerY, "TOP 10 TODAY", {
-          fontSize: "14px",
+          fontSize: "13px",
           color: "#f0c14a",
           fontFamily: "monospace",
           fontStyle: "bold",
           backgroundColor: "#3a2a0a",
-          padding: { x: 14, y: 4 },
+          padding: { x: 12, y: 3 },
         })
         .setOrigin(0.5)
         .setScrollFactor(0)
-        .setDepth(62)
-        .setScale(0.4)
-        .setAlpha(0);
-      this.tweens.add({
-        targets: banner,
-        scale: 1.1,
-        alpha: 1,
-        duration: 420,
-        delay: 780,
-        ease: "Back.out",
-        onComplete: () => {
-          this.tweens.add({
-            targets: banner,
-            scale: 1,
-            duration: 140,
-            yoyo: true,
-            repeat: 2,
-          });
-        },
-      });
-      bannerY = 122;
+        .setDepth(62);
+      bannerY += 22;
     }
 
-    const shareY = bannerY + (isBest || isTop10 ? 6 : 8);
-
-    // Primary: feed comment (critics: invert CTA hierarchy; clipboard was wrong primary)
+    const shareY = bannerY + 4;
     const shareBtn = this.add
       .text(w / 2, shareY, "▸ POST TO COMMENTS ◂", {
-        fontSize: "15px",
+        fontSize: "14px",
         color: "#0a1f33",
         fontFamily: "monospace",
         fontStyle: "bold",
         backgroundColor: "#5fd4f0",
-        padding: { x: 18, y: 9 },
+        padding: { x: 16, y: 8 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(61)
-      .setInteractive({ useHandCursor: true })
-      .setScale(0.85)
-      .setAlpha(0);
+      .setInteractive({ useHandCursor: true });
     this.tweens.add({
       targets: shareBtn,
-      alpha: 1,
-      scale: 1,
-      duration: 300,
-      delay: 900,
-      ease: "Back.out",
-    });
-    this.tweens.add({
-      targets: shareBtn,
-      scale: 1.05,
+      scale: 1.04,
       duration: 700,
       yoyo: true,
       repeat: -1,
       ease: "Sine.easeInOut",
-      delay: 1200,
+      delay: 400,
     });
-    shareBtn.on("pointerover", () => shareBtn.setStyle({ backgroundColor: "#9fe8fb" }));
-    shareBtn.on("pointerout", () => shareBtn.setStyle({ backgroundColor: "#5fd4f0" }));
-    shareBtn.on("pointerup", () => void this.share(accuracy, rank));
+    shareBtn.on("pointerup", () => void this.share(Math.max(runAcc, bestToday), rank));
 
-    // Secondary: clipboard fallback for DMs / external paste
-    const bragBtn = this.add
-      .text(w / 2, shareY + 30, "[ COPY BRAG ]", {
+    this.add
+      .text(w / 2, shareY + 28, "[ COPY BRAG ]", {
         fontSize: "11px",
         color: "#9fe8fb",
         fontFamily: "monospace",
@@ -497,45 +577,44 @@ export class Result extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(61)
       .setInteractive({ useHandCursor: true })
-      .setAlpha(0);
-    this.tweens.add({ targets: bragBtn, alpha: 1, duration: 250, delay: 1100 });
-    bragBtn.on("pointerup", () => void this.copyBrag(accuracy, rank));
+      .on("pointerup", () => void this.copyBrag(Math.max(runAcc, bestToday), rank));
 
-    // Secondary re-run: practice loop, non-pulsing (POST TO COMMENTS stays sole primary)
-    const againY = shareY + 54;
+    // Primary retry: improve best / clear next level
+    const againLabel = next
+      ? `[ TRY FOR ${next.label} ]`
+      : stars < 3
+        ? "[ DEMOLISH AGAIN · CHASE 3 STARS ]"
+        : "[ DEMOLISH AGAIN ]";
     const againBtn = this.add
-      .text(w / 2, againY, "[ DEMOLISH AGAIN ]", {
+      .text(w / 2, shareY + 52, againLabel, {
         fontSize: "12px",
-        color: "#9fe8fb",
+        color: "#0a1f33",
         fontFamily: "monospace",
-        backgroundColor: "#0a1f33cc",
-        padding: { x: 12, y: 6 },
+        fontStyle: "bold",
+        backgroundColor: "#ffb347",
+        padding: { x: 12, y: 7 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(62)
-      .setInteractive({ useHandCursor: true })
-      .setAlpha(0);
-    this.tweens.add({
-      targets: againBtn,
-      alpha: 1,
-      duration: 280,
-      delay: 1300,
-    });
-    againBtn.on("pointerover", () => againBtn.setStyle({ color: "#ffb347" }));
-    againBtn.on("pointerout", () => againBtn.setStyle({ color: "#9fe8fb" }));
+      .setInteractive({ useHandCursor: true });
     againBtn.on("pointerup", () => this.demolishAgain());
 
-    const lbBtn = this.add
-      .text(w - 20, this.scale.height - 20, "[ LEADERBOARD ]", { fontSize: "12px", color: "#5fd4f0", fontFamily: "monospace" })
+    this.add
+      .text(w - 20, this.scale.height - 20, "[ LEADERBOARD ]", {
+        fontSize: "12px",
+        color: "#5fd4f0",
+        fontFamily: "monospace",
+      })
       .setOrigin(1, 1)
       .setScrollFactor(0)
       .setDepth(61)
-      .setInteractive({ useHandCursor: true });
-    lbBtn.on("pointerup", () => this.scene.start("Leaderboard", {}));
+      .setInteractive({ useHandCursor: true })
+      .on("pointerup", () => this.scene.start("Leaderboard", {}));
 
-    // Celebration dust + confetti after count-up peaks
-    this.time.delayedCall(Math.min(1000, countDur * 0.85), () => this.burstResultConfetti(accuracy, isTop10 || isBest));
+    this.time.delayedCall(Math.min(1000, countDur * 0.85), () =>
+      this.burstResultConfetti(runAcc, isTop10 || isBest || stars >= 2)
+    );
   }
 
   /** Practice loop: same daily building, new charge placement. */

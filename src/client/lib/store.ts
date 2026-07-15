@@ -13,7 +13,7 @@ class Store {
   charges: Charge[] = [];
   /** When set, ChargePlacement draws this player's real charge ghost. */
   beatUsername: string | null = null;
-  /** set by Collapse right before POSTing /api/detonate, read by Result */
+  /** set by Collapse after detonate (or local fallback), read by Result */
   lastResult:
     | {
         accuracy: number;
@@ -22,6 +22,11 @@ class Store {
         streak: number;
         attemptsToday: number;
         bestAccuracyEver: number;
+        runAccuracy?: number;
+        improved?: boolean;
+        previousBest?: number;
+        /** True when score is local estimate (server submit failed). */
+        localOnly?: boolean;
       }
     | undefined;
   /** captured during Collapse for the Result scrub bar, without a server round-trip */

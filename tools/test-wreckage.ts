@@ -270,7 +270,7 @@ const share = viralShareLine({ style: surgical, accuracy: 87, rank: 12, date: "2
 assert(share.includes("SURGICAL STRIKE"), "viral share includes style title");
 assert(share.includes("87%"), "viral share includes accuracy");
 assert(share.includes("#12"), "viral share includes rank");
-assert(share.includes("Can you drop the building cleaner?"), "viral share ends with challenge CTA");
+assert(share.includes("Can you drop it cleaner?"), "viral share ends with challenge CTA");
 
 const ghostsA = inventProGhostCharges(building);
 const ghostsB = inventProGhostCharges(building);

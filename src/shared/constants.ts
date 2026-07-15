@@ -35,12 +35,13 @@ export const BODY_BUDGET_TARGET = 210;
 export const COLS_PER_BAY_MIN = 1;
 export const COLS_PER_BAY_MAX = 6;
 
-// Footprint (spec §4): fraction of building bbox
-export const FOOTPRINT_W_FRAC_BASE = 0.45;
-export const FOOTPRINT_W_FRAC_RAND = 0.15;
-export const FOOTPRINT_H_FRAC_BASE = 0.45;
-export const FOOTPRINT_H_FRAC_RAND = 0.15;
-export const FOOTPRINT_OFFSET_FRAC = 0.15; // rand_signed() * buildingW * 0.15
+// Footprint (spec §4): fraction of building bbox.
+// Wider than early builds: a 0.45w zone on a 3-bay tower was ~39px and felt unwinnable.
+export const FOOTPRINT_W_FRAC_BASE = 0.72;
+export const FOOTPRINT_W_FRAC_RAND = 0.18;
+export const FOOTPRINT_H_FRAC_BASE = 0.5;
+export const FOOTPRINT_H_FRAC_RAND = 0.18;
+export const FOOTPRINT_OFFSET_FRAC = 0.1; // rand_signed() * buildingW * 0.1
 
 // ---------- Charges (spec §5) ----------
 

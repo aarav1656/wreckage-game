@@ -71,9 +71,18 @@ export class BuildingReveal extends Phaser.Scene {
 
     const shapeName = b.shapeVariant === "rect" ? "Rectangular" : b.shapeVariant === "L" ? "L-Shaped" : "T-Shaped";
     this.add
-      .text(this.scale.width / 2, 34, `${shapeName} Tower - ${b.floors} Floors`, {
+      .text(this.scale.width / 2, 28, `${shapeName} Tower - ${b.floors} Floors`, {
         fontSize: "13px",
         color: "#9fe8fb",
+        fontFamily: "monospace",
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(20);
+    this.add
+      .text(this.scale.width / 2, 48, "GOAL: drop the rubble into the yellow landing zone", {
+        fontSize: "11px",
+        color: "#ffb347",
         fontFamily: "monospace",
       })
       .setOrigin(0.5)

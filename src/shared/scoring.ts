@@ -12,18 +12,65 @@
 import type { Building, BodySnapshot } from "./types";
 import { MAX_TICKS_ELAPSED, MAX_VELOCITY_PER_TICK } from "./constants";
 
-const GROUND_TOLERANCE = 6; // px slack for a resting body's center vs the ground line
+const GROUND_TOLERANCE = 10; // px slack for a resting body's center vs the ground line
+/** Soft-score pad so a near-miss still pays points (tiny hard zone felt broken). */
+const SCORE_PAD_X_FRAC = 0.4;
+const SCORE_PAD_Y_PX = 28;
+/** Distance (in pad radii) where soft credit hits zero. */
+const SOFT_FALLOFF = 1.65;
 
-export function footprintContains(building: Building, x: number, y: number): boolean {
+export function footprintBounds(building: Building): {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+} {
   const { footprint, groundY } = building;
   const left = footprint.x - footprint.w / 2;
   const right = footprint.x + footprint.w / 2;
   const top = groundY - footprint.h;
   const bottom = groundY + GROUND_TOLERANCE;
-  return x >= left && x <= right && y >= top && y <= bottom;
+  return {
+    left,
+    right,
+    top,
+    bottom,
+    cx: footprint.x,
+    cy: (top + bottom) / 2,
+  };
 }
 
-/** accuracy% = mass-weighted share of bodies whose final centroid lands inside the footprint. */
+export function footprintContains(building: Building, x: number, y: number): boolean {
+  const b = footprintBounds(building);
+  return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+}
+
+/**
+ * 1 if fully inside the hard landing zone, then soft falloff by distance to
+ * the zone rect so near-misses still pay. Zero beyond SOFT_FALLOFF * pad.
+ */
+export function massCreditAt(building: Building, x: number, y: number): number {
+  const { footprint, groundY } = building;
+  const hardLeft = footprint.x - footprint.w / 2;
+  const hardRight = footprint.x + footprint.w / 2;
+  const hardTop = groundY - footprint.h;
+  const hardBottom = groundY + GROUND_TOLERANCE;
+
+  if (x >= hardLeft && x <= hardRight && y >= hardTop && y <= hardBottom) return 1;
+
+  // Distance to nearest point on the hard footprint rect
+  const nearestX = Math.min(Math.max(x, hardLeft), hardRight);
+  const nearestY = Math.min(Math.max(y, hardTop), hardBottom);
+  const dist = Math.hypot(x - nearestX, y - nearestY);
+  const pad = Math.max(footprint.w * SCORE_PAD_X_FRAC, SCORE_PAD_Y_PX, 22);
+  const zeroAt = pad * SOFT_FALLOFF;
+  if (dist >= zeroAt) return 0;
+  return Math.max(0, 1 - dist / zeroAt) * 0.78;
+}
+
+/** accuracy% = mass-weighted credit of final body centroids vs the landing zone. */
 export function computeAccuracy(building: Building, snapshot: BodySnapshot[]): number {
   if (building.totalMass <= 0) return 0;
   const byId = new Map(building.bodies.map((b) => [b.id, b]));
@@ -31,7 +78,7 @@ export function computeAccuracy(building: Building, snapshot: BodySnapshot[]): n
   for (const s of snapshot) {
     const spec = byId.get(s.id);
     if (!spec) continue;
-    if (footprintContains(building, s.x, s.y)) landedMass += spec.mass;
+    landedMass += spec.mass * massCreditAt(building, s.x, s.y);
   }
   const pct = (landedMass / building.totalMass) * 100;
   return Math.max(0, Math.min(100, Math.round(pct)));

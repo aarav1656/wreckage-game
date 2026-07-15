@@ -100,9 +100,9 @@ export class ChargePlacement extends Phaser.Scene {
       .setDepth(30);
 
     this.subtitleText = this.add
-      .text(this.scale.width / 2, 38, "DROP IT INSIDE THE LINE · BEAT THE PRO HINT", {
-        fontSize: "10px",
-        color: "#6a8fa6",
+      .text(this.scale.width / 2, 38, "LAND MASS IN THE YELLOW ZONE · CLEAR 25% / 50% / 75%", {
+        fontSize: "9px",
+        color: "#ffb347",
         fontFamily: "monospace",
       })
       .setOrigin(0.5)

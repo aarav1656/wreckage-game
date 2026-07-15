@@ -212,52 +212,52 @@ api.post("/detonate", async (c) => {
   const building = await getBuilding(date);
   if (!building) return reject(c, "BUILDING_NOT_FOUND", 404);
 
-  // Idempotency: a second detonate for a day already attempted returns the
-  // already-computed result rather than erroring or double-scoring.
-  if (await hasAttempted(date, username)) {
-    const stored = await getReplay(date, username);
-    const rank = await rankOf(scoresKey(date), username);
-    const streakRec = await getStreak(username);
-    const attemptsTodayCount = await attemptsToday(date);
-    const best = (await scoreOf(alltimeKey, username)) ?? stored?.accuracy ?? 0;
-    const responseBody: DetonateResponseBody = {
-      accuracy: stored?.accuracy ?? 0,
-      rank,
-      replayId: `${date}:${username}`,
-      streak: streakRec.count,
-      attemptsToday: attemptsTodayCount,
-      bestAccuracyEver: best,
-    };
-    return c.json(responseBody);
-  }
-
   const validation = validateSnapshot(building, finalSnapshot, ticksElapsed);
   if (!validation.ok) return reject(c, validation.reason ?? "INVALID_SNAPSHOT");
 
   const accuracy = computeAccuracy(building, finalSnapshot);
   const yesterday = yesterdayIsoUtc();
+  const already = await hasAttempted(date, username);
+  const stored = already ? await getReplay(date, username) : undefined;
+  const previousBest = stored?.accuracy ?? 0;
+  // Best-of-day: practice re-runs can raise your score (and only then rewrite replay).
+  const isImprovement = !already || accuracy > previousBest;
+  const scoredAccuracy = isImprovement ? accuracy : previousBest;
 
-  await markAttempted(date, username);
-  await recordDailyScore(date, username, accuracy);
-  const bestAccuracyEver = await recordAllTimeBestIfHigher(username, accuracy);
-  const streak = await bumpStreak(username, date, yesterday);
-  await saveReplay(date, username, {
-    username,
-    accuracy,
-    replay,
-    ts: Date.now(),
-    charges: charges.map((c) => ({ x: c.x, y: c.y })),
-  });
+  if (!already) {
+    await markAttempted(date, username);
+    await bumpStreak(username, date, yesterday);
+  }
 
-  const [rank, attemptsTodayCount] = await Promise.all([rankOf(scoresKey(date), username), attemptsToday(date)]);
+  if (isImprovement) {
+    await recordDailyScore(date, username, scoredAccuracy);
+    await saveReplay(date, username, {
+      username,
+      accuracy: scoredAccuracy,
+      replay,
+      ts: Date.now(),
+      charges: charges.map((c) => ({ x: c.x, y: c.y })),
+    });
+  }
+
+  const bestAccuracyEver = await recordAllTimeBestIfHigher(username, scoredAccuracy);
+  const streakRec = await getStreak(username);
+  const [rank, attemptsTodayCount] = await Promise.all([
+    rankOf(scoresKey(date), username),
+    attemptsToday(date),
+  ]);
 
   const responseBody: DetonateResponseBody = {
-    accuracy,
+    accuracy: scoredAccuracy,
     rank,
     replayId: `${date}:${username}`,
-    streak,
+    streak: streakRec.count,
     attemptsToday: attemptsTodayCount,
     bestAccuracyEver,
+    /** This run's raw accuracy (may be lower than best-of-day). */
+    runAccuracy: accuracy,
+    improved: isImprovement && accuracy > previousBest,
+    previousBest,
   };
   return c.json(responseBody);
 });

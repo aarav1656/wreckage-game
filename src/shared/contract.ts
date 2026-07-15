@@ -44,12 +44,18 @@ export interface DetonateRequestBody {
 }
 
 export interface DetonateResponseBody {
+  /** Best-of-day accuracy (what ranks you). */
   accuracy: number;
   rank: number;
   replayId: string;
   streak: number;
   attemptsToday: number;
   bestAccuracyEver: number;
+  /** This run's raw accuracy (may be lower than best-of-day). */
+  runAccuracy?: number;
+  /** True when this run raised today's best. */
+  improved?: boolean;
+  previousBest?: number;
 }
 
 export type ApiErrorBody = {
