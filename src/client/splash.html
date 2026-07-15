@@ -20,18 +20,21 @@
           <span class="tag">daily demolition</span>
         </div>
 
-        <div class="diorama" id="silhouette"></div>
+        <div class="diorama" id="silhouette" aria-hidden="true"></div>
 
-        <p class="charges-line" id="charges-line">3 CHARGES · DROP IT INSIDE THE LINE</p>
         <p class="challenge" id="challenge">3 CHARGES. ONE FOOTPRINT.</p>
         <p class="streak" id="streak" hidden></p>
-        <div id="crest-host" class="crest-host" hidden></div>
         <p class="teaser" id="teaser">Reading today's building&hellip;</p>
         <p class="stats" id="stats"></p>
-        <div id="friend-host" class="friend-host" hidden></div>
-        <button class="cta" id="cta">
-          <span>PLACE YOUR CHARGES</span>
-        </button>
+        <div id="crest-host" class="crest-host" hidden></div>
+
+        <!-- Primary action stays pinned; friend dare lives in result after a run -->
+        <div class="cta-bar">
+          <p class="charges-line" id="charges-line">3 CHARGES · DROP IT INSIDE THE LINE</p>
+          <button type="button" class="cta" id="cta">
+            <span>PLACE YOUR CHARGES</span>
+          </button>
+        </div>
       </div>
     </div>
     <script type="module" src="splash.ts" defer></script>

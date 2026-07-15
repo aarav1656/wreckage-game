@@ -114,7 +114,7 @@ export function viralShareLine(opts: {
 }): string {
   const rankBit = opts.rank > 0 ? `rank #${opts.rank} today` : "unranked today";
   const dateBit = opts.date ? ` · ${opts.date}` : "";
-  return `WRECKAGE — ${opts.style.title} — ${opts.accuracy}% accuracy — ${rankBit}${dateBit}. Can you drop the building cleaner?`;
+  return `WRECKAGE: ${opts.style.title}. ${opts.accuracy}% accuracy, ${rankBit}${dateBit}. Can you drop the building cleaner?`;
 }
 
 export function allCollapseStyles(): CollapseStyle[] {

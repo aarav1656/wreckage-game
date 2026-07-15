@@ -8,7 +8,7 @@ import { requestExpandedMode } from "@devvit/web/client";
 import { buildingSilhouetteOutline } from "../shared/buildingGen";
 import type { InitResponse } from "../shared/contract";
 import { api } from "./lib/net";
-import { crestChipHtml, friendChallengeHtml, wireFriendChallenge } from "./lib/crestUi";
+import { crestChipHtml } from "./lib/crestUi";
 
 const svgHost = document.getElementById("silhouette");
 const teaserEl = document.getElementById("teaser");
@@ -18,7 +18,6 @@ const streakEl = document.getElementById("streak");
 const chargesLine = document.getElementById("charges-line");
 const challengeEl = document.getElementById("challenge");
 const crestHost = document.getElementById("crest-host");
-const friendHost = document.getElementById("friend-host");
 
 cta?.addEventListener("click", (e: MouseEvent) => {
   requestExpandedMode(e, "game");
@@ -111,23 +110,6 @@ function mountCrest(data: InitResponse): void {
   crestHost.hidden = false;
 }
 
-function mountFriendChallenge(data: InitResponse): void {
-  if (!friendHost) return;
-  // Dare is most useful after a scored run, still available pre-play with a soft hook
-  friendHost.innerHTML = friendChallengeHtml("their_username", data.attempted ? "DARE" : "INVITE");
-  friendHost.hidden = false;
-  const acc = data.myAccuracy;
-  wireFriendChallenge(friendHost, {
-    game: "WRECKAGE",
-    challenger: data.username,
-    useServer: true,
-    hookFor: (target) =>
-      acc != null
-        ? `I dropped today's tower at ${acc}%. Can you beat me, u/${target}?`
-        : `Today's tower is up in WRECKAGE. u/${target}, three charges. Beat my footprint.`,
-  });
-}
-
 async function init(): Promise<void> {
   try {
     const data = await api.init();
@@ -166,7 +148,6 @@ async function init(): Promise<void> {
     }
 
     mountCrest(data);
-    mountFriendChallenge(data);
 
     // FOMO / overnight spite from daily leaderboard
     void hydrateChallengeLine(data);
