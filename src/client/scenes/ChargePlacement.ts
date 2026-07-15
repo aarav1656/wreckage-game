@@ -7,7 +7,8 @@ import * as Phaser from "phaser";
 import type { Building, Charge } from "../../shared/types";
 import { CHARGE_RADIUS, MAX_CHARGES } from "../../shared/constants";
 import { inventProGhostCharges } from "../../shared/proGhost";
-import { addArtChrome, drawFootprintOutline, pulse, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
+import { footprintContains } from "../../shared/scoring";
+import { addArtChrome, drawFootprintOutline, renderBackdrop, renderStaticBodies } from "../lib/buildingView";
 import { DigitReadout } from "../lib/digits";
 import { store } from "../lib/store";
 import { sfxChargePlace, sfxChargeSnap, sfxDetonateCountdown, unlockSfx } from "../lib/sfx";
@@ -24,17 +25,26 @@ const ELASTIC_SNAP = 0.22; // overshoot fraction toward pointer velocity
 const DRAG_MARKER_SCALE = 1.18;
 const IDLE_MARKER_SCALE = 0.83;
 const PLACE_MARKER_PEAK = 1.22;
+/** Soft ghost blast-radius ring: inside footprint (target line) */
+const RING_IN_TINT = 0x3dce7a;
+/** Soft ghost blast-radius ring: outside footprint */
+const RING_OUT_TINT = 0xff5a4a;
+const RING_GHOST_ALPHA = 0.28;
+const RING_GHOST_ALPHA_PULSE = 0.52;
 
 type MarkerBundle = {
   marker: Phaser.GameObjects.Image;
   ring: Phaser.GameObjects.Image;
   heat: Phaser.GameObjects.Graphics;
   ringBaseScale: number;
+  insideFootprint: boolean;
 };
 
 export class ChargePlacement extends Phaser.Scene {
   private building!: Building;
   private bundles: MarkerBundle[] = [];
+  private footprintOutline!: Phaser.GameObjects.Graphics;
+  private allChargesInside = false;
   private countReadout!: DigitReadout;
   private plunger!: Phaser.GameObjects.Image;
   private plungerLabel!: Phaser.GameObjects.Text;
@@ -71,7 +81,9 @@ export class ChargePlacement extends Phaser.Scene {
     renderBackdrop(this, b);
     renderStaticBodies(this, b);
     addArtChrome(this);
-    pulse(this, drawFootprintOutline(this, b));
+    this.footprintOutline = drawFootprintOutline(this, b);
+    this.allChargesInside = false;
+    this.applyFootprintPulse(false);
     this.drawProGhostHints();
 
     // unlock audio on first touch anywhere
@@ -154,7 +166,7 @@ export class ChargePlacement extends Phaser.Scene {
         this.tweens.killTweensOf(hit.marker);
         hit.marker.setScale(DRAG_MARKER_SCALE).setAlpha(1);
         this.tweens.killTweensOf(hit.ring);
-        hit.ring.setScale(hit.ringBaseScale * 1.08).setAlpha(0.85);
+        hit.ring.setScale(hit.ringBaseScale * 1.08).setAlpha(0.72);
         this.dragLine.setAlpha(1);
       }
     });
@@ -225,7 +237,9 @@ export class ChargePlacement extends Phaser.Scene {
                   charge.x = target.x;
                   charge.y = target.y;
                 }
+                this.syncBundleVisuals(bundle);
                 this.pulseMarker(bundle);
+                this.startRingPulse(bundle);
                 sfxChargeSnap();
               },
             });
@@ -507,22 +521,29 @@ export class ChargePlacement extends Phaser.Scene {
     store.charges.push(charge);
 
     const marker = this.add.image(clamped.x, clamped.y, "tex-reticle").setDepth(12).setScale(0.25).setAlpha(0);
+    // Soft ghost blast-radius ring is always full-size under the charge (not heat-only).
+    const ringScale = (CHARGE_RADIUS * 2) / 120;
     const ring = this.add
       .image(clamped.x, clamped.y, "tex-radius-ring")
       .setDepth(9)
-      .setAlpha(0.55)
-      .setBlendMode(Phaser.BlendModes.ADD);
-    // scale ring so diameter ≈ 2 * CHARGE_RADIUS
-    const ringScale = (CHARGE_RADIUS * 2) / 120;
-    ring.setScale(ringScale * 0.35);
+      .setAlpha(RING_GHOST_ALPHA)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setScale(ringScale * 0.92);
 
     const heat = this.add.graphics().setDepth(8);
-    const bundle: MarkerBundle = { marker, ring, heat, ringBaseScale: ringScale };
+    const inside = footprintContains(this.building, clamped.x, clamped.y);
+    const bundle: MarkerBundle = {
+      marker,
+      ring,
+      heat,
+      ringBaseScale: ringScale,
+      insideFootprint: inside,
+    };
+    ring.setTint(inside ? RING_IN_TINT : RING_OUT_TINT);
     this.bundles.push(bundle);
-    this.drawHeat(bundle);
     this.syncBundleVisuals(bundle);
 
-    // place pop: bounce scale + ring expand
+    // place pop: bounce scale + ring expand into soft ghost idle
     this.tweens.add({
       targets: marker,
       scale: PLACE_MARKER_PEAK,
@@ -541,46 +562,94 @@ export class ChargePlacement extends Phaser.Scene {
     });
     this.tweens.add({
       targets: ring,
-      scale: ringScale * 1.12,
-      alpha: 0.9,
+      scale: ringScale * 1.1,
+      alpha: 0.85,
       duration: 180,
       ease: "Cubic.easeOut",
       onComplete: () => {
         this.tweens.add({
           targets: ring,
           scale: ringScale,
-          alpha: 0.7,
+          alpha: RING_GHOST_ALPHA_PULSE,
           duration: 140,
           ease: "Sine.easeIn",
-          onComplete: () => {
-            this.tweens.add({
-              targets: ring,
-              scale: ringScale * 1.06,
-              alpha: 0.45,
-              duration: 700,
-              yoyo: true,
-              repeat: -1,
-              ease: "Sine.easeInOut",
-            });
-          },
+          onComplete: () => this.startRingPulse(bundle),
         });
       },
     });
 
     // one-shot expand ring that washes out (placement shockwave cue)
-    this.spawnPlaceShockwave(clamped.x, clamped.y, ringScale);
+    this.spawnPlaceShockwave(clamped.x, clamped.y, ringScale, inside);
     this.spawnPlaceDust(clamped.x, clamped.y);
 
     sfxChargePlace();
     this.refreshCount();
+    this.refreshFootprintPulse();
   }
 
-  private spawnPlaceShockwave(x: number, y: number, ringScale: number): void {
+  /** Idle pulse on soft ghost blast ring: green inside target line, red outside. */
+  private startRingPulse(bundle: MarkerBundle): void {
+    this.tweens.killTweensOf(bundle.ring);
+    const base = bundle.ringBaseScale;
+    const tint = bundle.insideFootprint ? RING_IN_TINT : RING_OUT_TINT;
+    bundle.ring.setTint(tint);
+    bundle.ring.setScale(base).setAlpha(RING_GHOST_ALPHA);
+    this.tweens.add({
+      targets: bundle.ring,
+      scale: base * 1.07,
+      alpha: RING_GHOST_ALPHA_PULSE,
+      duration: bundle.insideFootprint ? 640 : 780,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+    });
+  }
+
+  /**
+   * Footprint outline: calm cyan pulse by default; stronger, faster pulse
+   * when every placed charge sits inside the target line.
+   */
+  private applyFootprintPulse(strong: boolean): void {
+    this.tweens.killTweensOf(this.footprintOutline);
+    if (strong) {
+      this.footprintOutline.setAlpha(1);
+      this.tweens.add({
+        targets: this.footprintOutline,
+        alpha: { from: 0.7, to: 1 },
+        duration: 380,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      });
+    } else {
+      this.footprintOutline.setAlpha(0.7);
+      this.tweens.add({
+        targets: this.footprintOutline,
+        alpha: { from: 0.38, to: 0.85 },
+        duration: 900,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      });
+    }
+  }
+
+  private refreshFootprintPulse(): void {
+    const allInside =
+      this.bundles.length > 0 &&
+      this.bundles.every((b) => footprintContains(this.building, b.marker.x, b.marker.y));
+    if (allInside === this.allChargesInside) return;
+    this.allChargesInside = allInside;
+    this.applyFootprintPulse(allInside);
+  }
+
+  private spawnPlaceShockwave(x: number, y: number, ringScale: number, inside: boolean): void {
     if (!this.textures.exists("tex-radius-ring")) return;
     const wave = this.add
       .image(x, y, "tex-radius-ring")
       .setDepth(10)
       .setAlpha(0.75)
+      .setTint(inside ? RING_IN_TINT : RING_OUT_TINT)
       .setBlendMode(Phaser.BlendModes.ADD)
       .setScale(ringScale * 0.3);
     this.tweens.add({
@@ -626,7 +695,16 @@ export class ChargePlacement extends Phaser.Scene {
 
   private syncBundleVisuals(bundle: MarkerBundle): void {
     bundle.ring.setPosition(bundle.marker.x, bundle.marker.y);
+    const inside = footprintContains(this.building, bundle.marker.x, bundle.marker.y);
+    const tint = inside ? RING_IN_TINT : RING_OUT_TINT;
+    bundle.ring.setTint(tint);
+    if (inside !== bundle.insideFootprint) {
+      bundle.insideFootprint = inside;
+      // restart green/red pulse when crossing the target line (hold tint-only while dragging)
+      if (this.draggingBundle !== bundle) this.startRingPulse(bundle);
+    }
     this.drawHeat(bundle);
+    this.refreshFootprintPulse();
   }
 
   private drawHeat(bundle: MarkerBundle): void {
@@ -635,8 +713,18 @@ export class ChargePlacement extends Phaser.Scene {
     const cx = bundle.marker.x;
     const cy = bundle.marker.y;
     const density = this.structureDensityAt(cx, cy);
+    const inside = footprintContains(this.building, cx, cy);
+    const ghostCol = inside ? RING_IN_TINT : RING_OUT_TINT;
 
-    // color ramp: sparse amber -> packed deep red (danger heat map)
+    // Always-on soft ghost blast radius (readable even with zero heat / empty sky)
+    g.fillStyle(ghostCol, 0.035 + density * 0.025);
+    g.fillCircle(cx, cy, CHARGE_RADIUS);
+    g.lineStyle(2, ghostCol, 0.2 + density * 0.08);
+    g.strokeCircle(cx, cy, CHARGE_RADIUS);
+    g.lineStyle(1, ghostCol, 0.12);
+    g.strokeCircle(cx, cy, CHARGE_RADIUS * 0.94);
+
+    // color ramp: sparse amber -> packed deep red (danger heat map under structure)
     const cool = 0xffb347;
     const hot = 0xc0392b;
     const core = 0x8b1a12;
@@ -673,6 +761,7 @@ export class ChargePlacement extends Phaser.Scene {
     bundle.ring.destroy();
     bundle.heat.destroy();
     this.refreshCount();
+    this.refreshFootprintPulse();
   }
 
   private refreshCount(): void {
