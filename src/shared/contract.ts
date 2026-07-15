@@ -27,6 +27,8 @@ export interface InitResponse {
   bestAccuracyEver: number;
   teaser: TeaserSilhouette | null;
   username: string;
+  /** Live Reddit identity (snoovatar + renown). */
+  crest?: import("./crest").SnooCrest;
 }
 
 // ---------------------------------------------------------------------------

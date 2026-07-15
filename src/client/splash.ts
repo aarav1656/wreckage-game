@@ -7,6 +7,8 @@
 import { requestExpandedMode } from "@devvit/web/client";
 import { buildingSilhouetteOutline } from "../shared/buildingGen";
 import { api } from "./lib/net";
+import { crestChipHtml, friendChallengeHtml, wireFriendChallenge } from "./lib/crestUi";
+import { fallbackCrest } from "../shared/crest";
 
 const svgHost = document.getElementById("silhouette");
 const teaserEl = document.getElementById("teaser");
@@ -15,6 +17,8 @@ const cta = document.getElementById("cta");
 const streakEl = document.getElementById("streak");
 const chargesLine = document.getElementById("charges-line");
 const challengeEl = document.getElementById("challenge");
+const crestSlot = document.getElementById("crest-slot");
+const friendSlot = document.getElementById("friend-slot");
 
 cta?.addEventListener("click", (e: MouseEvent) => {
   requestExpandedMode(e, "game");
@@ -136,6 +140,24 @@ async function init(): Promise<void> {
 
     if (statsEl) {
       statsEl.textContent = `Best: ${data.bestAccuracyEver}%  ·  ${data.attemptsToday} detonations today`;
+    }
+
+    const crest = data.crest ?? fallbackCrest(data.username);
+    if (crestSlot) {
+      crestSlot.innerHTML = crestChipHtml(crest);
+      crestSlot.hidden = false;
+    }
+    if (friendSlot) {
+      const accBit =
+        data.myAccuracy != null ? ` I hit ${data.myAccuracy}% today.` : " Three charges. One footprint.";
+      friendSlot.innerHTML = friendChallengeHtml("demo_buddy");
+      friendSlot.hidden = false;
+      wireFriendChallenge(friendSlot, {
+        game: "WRECKAGE",
+        challenger: data.username,
+        hookFor: (target) =>
+          `${accBit} u/${target}, can you drop the building cleaner? ${crest.renownLabel} on the board.`,
+      });
     }
 
     // FOMO challenge line from daily leaderboard when enough ranked players exist

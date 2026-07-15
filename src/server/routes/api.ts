@@ -41,6 +41,8 @@ import {
   tomorrowIsoUtc,
   yesterdayIsoUtc,
 } from "../core/redis";
+import { loadSnooCrest } from "../core/crest";
+import { friendChallengeLine } from "../../shared/crest";
 
 export const api = new Hono();
 
@@ -83,6 +85,8 @@ api.get("/init", async (c) => {
     scoreOf(alltimeKey, username),
   ]);
 
+  const crest = await loadSnooCrest(username);
+
   const body: InitResponse = {
     date,
     building,
@@ -94,8 +98,68 @@ api.get("/init", async (c) => {
     bestAccuracyEver: bestAccuracyEver ?? 0,
     teaser,
     username,
+    crest,
   };
   return c.json(body);
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/challenge — dare a friend to beat your demolish score
+// ---------------------------------------------------------------------------
+
+api.post("/challenge", async (c) => {
+  const username = await requireUsername();
+  if (!username) return reject(c, "UNAUTHENTICATED", 401);
+  let reqBody: { targetUsername?: string };
+  try {
+    reqBody = (await c.req.json()) as { targetUsername?: string };
+  } catch {
+    return reject(c, "BAD_JSON", 400);
+  }
+  const target = (reqBody.targetUsername ?? "").trim().replace(/^u\//i, "");
+  if (!target || !/^[A-Za-z0-9_-]{2,32}$/.test(target)) return reject(c, "BAD_USERNAME", 400);
+  if (target.toLowerCase() === username.toLowerCase()) return reject(c, "SELF_CHALLENGE", 400);
+
+  const date = isoDateUtc();
+  const [me, them, myReplay, theirReplay] = await Promise.all([
+    loadSnooCrest(username),
+    loadSnooCrest(target),
+    getReplay(date, username),
+    getReplay(date, target),
+  ]);
+  const myAcc = myReplay?.accuracy;
+  const theirAcc = theirReplay?.accuracy;
+  const hook =
+    myAcc != null
+      ? `I dropped today's tower at ${myAcc}%.${theirAcc != null ? ` You are at ${theirAcc}%.` : ""} Can you beat me, u/${target}?`
+      : `Today's tower is up in WRECKAGE. u/${target}, three charges. Beat my footprint.`;
+  const text = friendChallengeLine({
+    game: "WRECKAGE",
+    challenger: username,
+    target,
+    hook,
+  });
+
+  let commentId: string | null = null;
+  if (context.postId) {
+    try {
+      const comment = await reddit.submitComment({ id: context.postId, text });
+      commentId = comment.id;
+    } catch (err) {
+      console.error("[challenge] submitComment failed:", err);
+    }
+  }
+
+  return c.json({
+    ok: true as const,
+    me,
+    them,
+    text,
+    myAccuracy: myAcc ?? null,
+    theirAccuracy: theirAcc ?? null,
+    date,
+    commentId,
+  });
 });
 
 // ---------------------------------------------------------------------------
