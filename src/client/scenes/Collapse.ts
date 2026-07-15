@@ -1,8 +1,8 @@
 /**
  * WRECKAGE — Collapse scene (spec §3, §5, §6, §7, §13, §14): live Matter
- * world, charge impulse formula, perf-tuned solver settings, slow-mo /
- * particles / shake, settle detection, delta-encoded replay capture, then
- * POSTs the trust-boundary snapshot to the server for authoritative scoring.
+ * world, multi-layer blast spectacle, combo callouts, dual slow-mo, settle
+ * detection, delta-encoded replay capture, then POSTs the trust-boundary
+ * snapshot to the server for authoritative scoring.
  */
 import * as Phaser from "phaser";
 import type { Building, Charge, ReplayKeyframe } from "../../shared/types";
@@ -27,37 +27,49 @@ import { store } from "../lib/store";
 import { toast } from "../lib/ui";
 import { ensureChipTexture } from "../lib/textures";
 import { renderBackdrop } from "../lib/buildingView";
+import {
+  sfxBlastBoom,
+  sfxComboPop,
+  sfxImpactClick,
+  sfxSlowMoWhoosh,
+  sfxStartDebrisRumble,
+  sfxStopDebrisRumble,
+  unlockSfx,
+} from "../lib/sfx";
 import type { ResultData } from "./Result";
 
-export interface CollapseData {
+export type CollapseData = {
   building: Building;
   charges: Charge[];
-}
+};
 
-interface TrackedBody {
+type TrackedBody = {
   id: number;
   img: Phaser.Physics.Matter.Image;
-  staged: boolean; // true while still artificially isStatic pending activation
-}
+  staged: boolean;
+  kind: "floor" | "column";
+  mass: number;
+  w: number;
+  h: number;
+  floorIndex: number;
+  hasFallen: boolean;
+};
 
-const MOVE_EPS = 0.08; // px, movement gate for sparse replay recording (matches shared/replayCodec doc)
+const MOVE_EPS = 0.08;
 
-// Resolved via the Factory's own return type so no bare ambient `MatterJS`
-// identifier appears in source (keeps eslint's no-undef happy; the ambient
-// global namespace itself is only usable from .d.ts-visible type positions).
 type MatterBodyType = ReturnType<Phaser.Physics.Matter.Factory["rectangle"]>;
 
 /**
  * AUDITED: `GameObject.body` is typed by Phaser as a wide Arcade|Matter
- * union because GameObjects are physics-engine-agnostic; every body used in
- * this scene was created via `this.matter.add.image(...)`, so at runtime it
- * is always a real Matter body. This is the single narrowing point.
+ * union; every body here was created via `this.matter.add.image(...)`.
  */
 function matterBody(img: Phaser.Physics.Matter.Image): MatterBodyType {
   const body = img.body;
   if (!body || !("isStatic" in body)) throw new Error("matterBody: expected a Matter body on this Image");
   return body as MatterBodyType;
 }
+
+const COMBO_LABELS = ["CHAIN REACTION", "TOTAL WRECK", "STRUCTURAL FAIL", "FLOOR DROP", "DEMOLITION"];
 
 export class Collapse extends Phaser.Scene {
   private building!: Building;
@@ -75,10 +87,21 @@ export class Collapse extends Phaser.Scene {
   private finalized = false;
   private letterboxTop!: Phaser.GameObjects.Image;
   private letterboxBottom!: Phaser.GameObjects.Image;
-  /** Wall-clock ms of last impact spark (throttle max 8/sec). */
   private lastImpactSparkMs = 0;
   private impactSparksThisSecond = 0;
   private impactSparkWindowStart = 0;
+
+  private recentImpacts = 0;
+  private lastComboMs = 0;
+  private comboIndex = 0;
+  private floorFallTriggered = false;
+  private largestFloorId = -1;
+  private chaosLevel = 0;
+  private vignette!: Phaser.GameObjects.Rectangle;
+  private speedLines: Phaser.GameObjects.Image[] = [];
+  private dustLoops: Phaser.GameObjects.Particles.ParticleEmitter[] = [];
+  private rumbling = false;
+  private peakSpeed = 0;
 
   constructor() {
     super("Collapse");
@@ -100,6 +123,17 @@ export class Collapse extends Phaser.Scene {
     this.lastImpactSparkMs = 0;
     this.impactSparksThisSecond = 0;
     this.impactSparkWindowStart = 0;
+    this.recentImpacts = 0;
+    this.lastComboMs = 0;
+    this.comboIndex = 0;
+    this.floorFallTriggered = false;
+    this.chaosLevel = 0;
+    this.speedLines = [];
+    this.dustLoops = [];
+    this.rumbling = false;
+    this.peakSpeed = 0;
+
+    unlockSfx();
 
     const b = this.building;
     renderBackdrop(this, b);
@@ -107,10 +141,17 @@ export class Collapse extends Phaser.Scene {
     this.matter.world.engine.positionIterations = POSITION_ITERATIONS;
     this.matter.world.engine.velocityIterations = VELOCITY_ITERATIONS;
 
-    // ground + side colliders (invisible; ground art already drawn by renderBackdrop)
     this.matter.add.rectangle(b.worldW / 2, b.groundY + 30, b.worldW + 200, 40, { isStatic: true });
     this.matter.add.rectangle(-20, b.worldH / 2, 20, b.worldH + 400, { isStatic: true });
     this.matter.add.rectangle(b.worldW + 20, b.worldH / 2, 20, b.worldH + 400, { isStatic: true });
+
+    let maxFloorMass = 0;
+    for (const spec of b.bodies) {
+      if (spec.kind === "floor" && spec.mass > maxFloorMass) {
+        maxFloorMass = spec.mass;
+        this.largestFloorId = spec.id;
+      }
+    }
 
     for (const spec of b.bodies) {
       const key = ensureChipTexture(this, spec.kind, spec.w, spec.h, spec.reinforced);
@@ -125,14 +166,22 @@ export class Collapse extends Phaser.Scene {
         sleepThreshold: 60,
       });
       img.setDepth(spec.kind === "floor" ? 2 : 1);
-      const tracked: TrackedBody = { id: spec.id, img, staged: !nearCharge };
+      const tracked: TrackedBody = {
+        id: spec.id,
+        img,
+        staged: !nearCharge,
+        kind: spec.kind,
+        mass: spec.mass,
+        w: spec.w,
+        h: spec.h,
+        floorIndex: spec.floorIndex,
+        hasFallen: false,
+      };
       this.tracked.push(tracked);
       this.byMatterId.set(matterBody(img).id, tracked);
       this.lastRecordedPose.set(spec.id, { x: spec.x, y: spec.y, angle: 0 });
     }
 
-    // staged activation (spec §6): a contacted still-static body wakes up for real
-    // + mid-collapse impact sparks when two non-static bodies slam hard
     this.matter.world.on("collisionstart", (event: Phaser.Physics.Matter.Events.CollisionStartEvent) => {
       for (const pair of event.pairs) {
         const a = this.byMatterId.get(pair.bodyA.id);
@@ -143,7 +192,6 @@ export class Collapse extends Phaser.Scene {
       }
     });
 
-    // charge reticles (visual only, matches ChargePlacement's markers)
     for (const c of this.charges) {
       this.add.image(c.x, c.y, "tex-reticle").setDepth(15).setAlpha(0.85).setScale(0.7);
     }
@@ -156,10 +204,16 @@ export class Collapse extends Phaser.Scene {
       .setDepth(50)
       .setAlpha(0);
 
-    // frame0 dense baseline for the replay codec
+    // full-screen chaos vignette (alpha driven by peak speed)
+    this.vignette = this.add
+      .rectangle(b.worldW / 2, b.worldH / 2, b.worldW * 1.2, b.worldH * 1.2, 0x061420, 0)
+      .setDepth(45)
+      .setScrollFactor(0);
+    // soft edge rings via ADD heat particles during chaos only
+
     this.keyframes.push({ t: 0, bodies: b.bodies.map((s) => ({ id: s.id, x: s.x, y: s.y, angle: 0 })) });
 
-    this.time.delayedCall(250, () => this.startDetonation());
+    this.time.delayedCall(180, () => this.startDetonation());
   }
 
   private wake(tb: TrackedBody): void {
@@ -167,10 +221,6 @@ export class Collapse extends Phaser.Scene {
     tb.img.setStatic(false);
   }
 
-  /**
-   * Spark burst on high-speed collisions between two dynamic (non-static) bodies.
-   * Throttled to max 8 sparks per second so dense piles stay readable.
-   */
   private maybeImpactSpark(
     bodyA: MatterBodyType,
     bodyB: MatterBodyType,
@@ -178,7 +228,6 @@ export class Collapse extends Phaser.Scene {
     b: TrackedBody | undefined
   ): void {
     if (!this.detonating || this.finalized) return;
-    // only when both are tracked building pieces (not ground/walls) and both dynamic
     if (!a || !b) return;
     if (bodyA.isStatic || bodyB.isStatic) return;
     if (a.staged || b.staged) return;
@@ -186,77 +235,250 @@ export class Collapse extends Phaser.Scene {
     const rvx = (bodyA.velocity?.x ?? 0) - (bodyB.velocity?.x ?? 0);
     const rvy = (bodyA.velocity?.y ?? 0) - (bodyB.velocity?.y ?? 0);
     const relSpeed = Math.hypot(rvx, rvy);
-    // Matter velocities are px/step; ~2.5+ feels like a hard hit under our solver
-    if (relSpeed < 2.5) return;
+    if (relSpeed < 2.0) return;
 
     const now = this.time.now;
     if (now - this.impactSparkWindowStart > 1000) {
       this.impactSparkWindowStart = now;
       this.impactSparksThisSecond = 0;
     }
-    if (this.impactSparksThisSecond >= 8) return;
-    // also space individual bursts so they don't stack same-frame
-    if (now - this.lastImpactSparkMs < 40) return;
+    if (this.impactSparksThisSecond >= 12) return;
+    if (now - this.lastImpactSparkMs < 30) return;
     this.lastImpactSparkMs = now;
     this.impactSparksThisSecond += 1;
+    this.recentImpacts += 1;
 
     const cx = ((bodyA.position?.x ?? 0) + (bodyB.position?.x ?? 0)) / 2;
     const cy = ((bodyA.position?.y ?? 0) + (bodyB.position?.y ?? 0)) / 2;
-    const qty = Math.min(10, 4 + Math.floor(relSpeed));
-    const emitter = this.add.particles(cx, cy, "tex-spark", {
-      speed: { min: 30, max: 90 + relSpeed * 8 },
-      lifespan: 280,
+    const qty = Math.min(14, 5 + Math.floor(relSpeed * 1.2));
+
+    // cyan sparks
+    const sparks = this.add.particles(cx, cy, "tex-spark", {
+      speed: { min: 40, max: 110 + relSpeed * 10 },
+      lifespan: 320,
       quantity: qty,
-      scale: { start: 0.9, end: 0 },
+      scale: { start: 1.1, end: 0 },
       alpha: { start: 1, end: 0 },
       blendMode: Phaser.BlendModes.ADD,
       emitting: false,
     });
-    emitter.setDepth(36);
-    emitter.explode(qty);
-    this.time.delayedCall(400, () => emitter.destroy());
+    sparks.setDepth(36);
+    sparks.explode(qty);
+
+    // orange heat sparks for hard hits
+    if (relSpeed > 3.5) {
+      const heat = this.add.particles(cx, cy, "tex-heat", {
+        speed: { min: 20, max: 70 + relSpeed * 6 },
+        lifespan: 260,
+        quantity: Math.min(8, 3 + Math.floor(relSpeed)),
+        scale: { start: 0.9, end: 0 },
+        alpha: { start: 0.95, end: 0 },
+        blendMode: Phaser.BlendModes.ADD,
+        emitting: false,
+      });
+      heat.setDepth(37);
+      heat.explode(Math.min(8, 3 + Math.floor(relSpeed)));
+      this.time.delayedCall(400, () => heat.destroy());
+    }
+
+    // paper confetti chips on heavier impacts
+    if (relSpeed > 4.0) {
+      const confetti = this.add.particles(cx, cy, "tex-confetti", {
+        speed: { min: 30, max: 90 },
+        angle: { min: 0, max: 360 },
+        gravityY: 220,
+        lifespan: 900,
+        quantity: 6,
+        scale: { start: 1, end: 0.4 },
+        alpha: { start: 1, end: 0 },
+        rotate: { min: 0, max: 360 },
+        emitting: false,
+      });
+      confetti.setDepth(34);
+      confetti.explode(6);
+      this.time.delayedCall(1000, () => confetti.destroy());
+    }
+
+    this.time.delayedCall(400, () => sparks.destroy());
+    sfxImpactClick(Phaser.Math.Clamp(relSpeed / 10, 0.2, 1));
+
+    // combo text when several bodies crush in a short window
+    if (this.recentImpacts >= 4 && now - this.lastComboMs > 900) {
+      this.spawnComboText(cx, cy);
+      this.lastComboMs = now;
+      this.recentImpacts = 0;
+    }
+  }
+
+  private spawnComboText(x: number, y: number): void {
+    const label = COMBO_LABELS[this.comboIndex % COMBO_LABELS.length] ?? "TOTAL WRECK";
+    this.comboIndex += 1;
+    sfxComboPop();
+    const t = this.add
+      .text(x, y - 20, label, {
+        fontSize: "18px",
+        color: "#ffb347",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+        stroke: "#061420",
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setDepth(55)
+      .setScale(0.4)
+      .setAlpha(0);
+    this.tweens.add({
+      targets: t,
+      y: y - 70,
+      alpha: 1,
+      scale: 1.15,
+      duration: 280,
+      ease: "Back.out",
+      onComplete: () => {
+        this.tweens.add({
+          targets: t,
+          alpha: 0,
+          y: y - 100,
+          duration: 500,
+          delay: 200,
+          onComplete: () => t.destroy(),
+        });
+      },
+    });
   }
 
   private startDetonation(): void {
     this.detonating = true;
+    sfxBlastBoom();
+    sfxStartDebrisRumble();
+    this.rumbling = true;
 
-    this.tweens.add({ targets: this.time, timeScale: 0.15, duration: 200, ease: "Sine.easeIn" });
-    this.tweens.addCounter({
-      from: 1,
-      to: 0.15,
-      duration: 200,
-      onUpdate: (tw) => {
-        this.matter.world.engine.timing.timeScale = tw.getValue() ?? 1;
-      },
-    });
-    this.tweens.add({ targets: [this.letterboxTop, this.letterboxBottom], alpha: 0.9, duration: 250 });
+    // first slow-mo pulse (blast beat)
+    this.applySlowMo(0.15, 200, 0.9);
 
     let totalImpulse = 0;
     for (const c of this.charges) {
       for (const t of this.tracked) totalImpulse += this.chargeMagnitudeOn(c, t);
       this.spawnBlastFx(c);
     }
-    const intensity = Phaser.Math.Clamp(totalImpulse / 4000, 0.01, 0.045);
-    this.cameras.main.shake(300, intensity);
+    const intensity = Phaser.Math.Clamp(totalImpulse / 4000, 0.01, 0.05);
+    this.cameras.main.shake(360, intensity);
+    this.cameras.main.flash(80, 255, 230, 180, false);
+
+    // ambient dust plumes while collapsing
+    for (const c of this.charges) {
+      const dust = this.add.particles(c.x, c.y, "tex-dust", {
+        speed: { min: 10, max: 40 },
+        angle: { min: 240, max: 300 },
+        gravityY: 40,
+        lifespan: 1600,
+        scale: { start: 1.2, end: 0.2 },
+        alpha: { start: 0.5, end: 0 },
+        frequency: 80,
+        quantity: 1,
+        x: { min: -50, max: 50 },
+        y: { min: -30, max: 30 },
+      });
+      dust.setDepth(30);
+      this.dustLoops.push(dust);
+    }
+  }
+
+  private applySlowMo(targetScale: number, inMs: number, letterboxAlpha: number): void {
+    this.tweens.add({ targets: this.time, timeScale: targetScale, duration: inMs, ease: "Sine.easeIn" });
+    this.tweens.addCounter({
+      from: this.matter.world.engine.timing.timeScale,
+      to: targetScale,
+      duration: inMs,
+      onUpdate: (tw) => {
+        this.matter.world.engine.timing.timeScale = tw.getValue() ?? 1;
+      },
+    });
+    this.tweens.add({ targets: [this.letterboxTop, this.letterboxBottom], alpha: letterboxAlpha, duration: inMs + 50 });
+  }
+
+  private restoreTimeScale(duration = 500): void {
+    this.tweens.add({ targets: this.time, timeScale: 1, duration, ease: "Sine.easeOut" });
+    this.tweens.addCounter({
+      from: this.matter.world.engine.timing.timeScale,
+      to: 1,
+      duration,
+      onUpdate: (tw) => {
+        this.matter.world.engine.timing.timeScale = tw.getValue() ?? 1;
+      },
+    });
+    this.tweens.add({ targets: [this.letterboxTop, this.letterboxBottom], alpha: 0, duration: duration - 100 });
   }
 
   private spawnBlastFx(c: Charge): void {
     const flash = this.add.image(c.x, c.y, "tex-flash").setDepth(40).setBlendMode(Phaser.BlendModes.ADD).setScale(0.2);
-    this.tweens.add({ targets: flash, scale: 1.4, alpha: 0, duration: 150, onComplete: () => flash.destroy() });
+    this.tweens.add({ targets: flash, scale: 1.6, alpha: 0, duration: 180, onComplete: () => flash.destroy() });
 
-    const emitter = this.add.particles(c.x, c.y, "tex-dust", {
-      speed: { min: 40, max: 140 },
-      angle: { min: 200, max: 340 },
-      gravityY: 260,
-      lifespan: 1200,
-      scale: { start: 1, end: 0.3 },
+    // layer 1: dust
+    const dust = this.add.particles(c.x, c.y, "tex-dust", {
+      speed: { min: 50, max: 180 },
+      angle: { min: 190, max: 350 },
+      gravityY: 280,
+      lifespan: 1400,
+      scale: { start: 1.3, end: 0.25 },
       alpha: { start: 1, end: 0 },
-      quantity: 16,
+      quantity: 22,
       emitting: false,
     });
-    emitter.setDepth(35);
-    emitter.explode(16);
-    this.time.delayedCall(1400, () => emitter.destroy());
+    dust.setDepth(35);
+    dust.explode(22);
+
+    // layer 2: sparks
+    const sparks = this.add.particles(c.x, c.y, "tex-spark", {
+      speed: { min: 80, max: 260 },
+      angle: { min: 0, max: 360 },
+      lifespan: 500,
+      scale: { start: 1.2, end: 0 },
+      alpha: { start: 1, end: 0 },
+      blendMode: Phaser.BlendModes.ADD,
+      quantity: 28,
+      emitting: false,
+    });
+    sparks.setDepth(38);
+    sparks.explode(28);
+
+    // layer 3: paper confetti chips
+    const confetti = this.add.particles(c.x, c.y, "tex-confetti", {
+      speed: { min: 60, max: 200 },
+      angle: { min: 200, max: 340 },
+      gravityY: 320,
+      lifespan: 1600,
+      scale: { start: 1.2, end: 0.3 },
+      alpha: { start: 1, end: 0 },
+      rotate: { min: -180, max: 180 },
+      quantity: 18,
+      emitting: false,
+    });
+    confetti.setDepth(36);
+    confetti.explode(18);
+
+    // expanding shock ring
+    const ring = this.add
+      .image(c.x, c.y, "tex-radius-ring")
+      .setDepth(39)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setScale(0.15)
+      .setAlpha(0.9)
+      .setTint(0xffb347);
+    this.tweens.add({
+      targets: ring,
+      scale: (CHARGE_RADIUS * 2.2) / 120,
+      alpha: 0,
+      duration: 420,
+      ease: "Cubic.easeOut",
+      onComplete: () => ring.destroy(),
+    });
+
+    this.time.delayedCall(1600, () => {
+      dust.destroy();
+      sparks.destroy();
+      confetti.destroy();
+    });
   }
 
   private chargeMagnitudeOn(c: Charge, t: TrackedBody): number {
@@ -292,21 +514,79 @@ export class Collapse extends Phaser.Scene {
     }
   }
 
+  private updateChaosVisuals(maxSpeed: number): void {
+    this.peakSpeed = Math.max(this.peakSpeed * 0.985, maxSpeed);
+    this.chaosLevel = Phaser.Math.Clamp(this.peakSpeed / 8, 0, 1);
+
+    // vignette darkens during max chaos
+    this.vignette.setFillStyle(0x061420, this.chaosLevel * 0.35);
+
+    // spawn speed lines when chaos is high
+    if (this.chaosLevel > 0.45 && this.speedLines.length < 10 && Math.random() < 0.35) {
+      const b = this.building;
+      const y = Phaser.Math.Between(40, b.worldH - 80);
+      const line = this.add
+        .image(b.worldW / 2 + Phaser.Math.Between(-40, 40), y, "tex-speedline")
+        .setDepth(44)
+        .setAlpha(0.15 + this.chaosLevel * 0.35)
+        .setScale(Phaser.Math.FloatBetween(1.5, 3.2), Phaser.Math.FloatBetween(0.6, 1.4))
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setTint(0x9fe8fb);
+      this.speedLines.push(line);
+      this.tweens.add({
+        targets: line,
+        x: line.x + Phaser.Math.Between(-80, 80),
+        alpha: 0,
+        duration: 180 + Math.random() * 200,
+        onComplete: () => {
+          line.destroy();
+          this.speedLines = this.speedLines.filter((s) => s !== line);
+        },
+      });
+    }
+  }
+
+  private checkLargestFloorFall(): void {
+    if (this.floorFallTriggered || this.largestFloorId < 0) return;
+    const floor = this.tracked.find((t) => t.id === this.largestFloorId);
+    if (!floor || floor.staged) return;
+    const body = matterBody(floor.img);
+    if (body.isStatic) return;
+    // trigger when the big floor has dropped significantly and is moving
+    const drop = floor.img.y - (this.building.bodies.find((s) => s.id === floor.id)?.y ?? floor.img.y);
+    if (drop > 40 && body.speed > 1.2) {
+      this.floorFallTriggered = true;
+      sfxSlowMoWhoosh();
+      this.spawnComboText(floor.img.x, floor.img.y);
+      // second slow-mo pulse
+      this.applySlowMo(0.2, 160, 0.85);
+      this.cameras.main.shake(220, 0.018);
+      this.time.delayedCall(650, () => this.restoreTimeScale(400));
+    }
+  }
+
   override update(_time: number, delta: number): void {
     if (!this.detonating || this.finalized) return;
 
     if (this.blastTick <= CHARGE_SHOCKWAVE_TICKS) {
       this.applyChargeTick(1 - this.blastTick / CHARGE_SHOCKWAVE_TICKS);
       this.blastTick++;
+      // restore from first slow-mo after shockwave
+      if (this.blastTick === CHARGE_SHOCKWAVE_TICKS + 1) {
+        this.time.delayedCall(350, () => {
+          if (!this.floorFallTriggered && !this.finalized) this.restoreTimeScale(450);
+        });
+      }
     }
 
-    // real (wall-clock) elapsed ms, independent of the slow-mo timeScale tween —
-    // the 8s hard timeout and 4s capture window (spec §7/§14) are perceived-time budgets.
     this.elapsedMs += delta;
     this.frameCounter++;
     if (this.elapsedMs <= REPLAY_CAPTURE_WINDOW_MS && this.frameCounter % REPLAY_CAPTURE_TICK_STRIDE === 0) {
       this.captureKeyframe();
     }
+
+    // decay combo window
+    if (this.frameCounter % 20 === 0) this.recentImpacts = Math.max(0, this.recentImpacts - 1);
 
     let maxSpeed = 0;
     for (const t of this.tracked) {
@@ -314,6 +594,9 @@ export class Collapse extends Phaser.Scene {
       if (body.isStatic) continue;
       if (body.speed > maxSpeed) maxSpeed = body.speed;
     }
+    this.updateChaosVisuals(maxSpeed);
+    this.checkLargestFloorFall();
+
     if (maxSpeed < SETTLE_VELOCITY_EPS) this.settledFrames++;
     else this.settledFrames = 0;
 
@@ -337,16 +620,13 @@ export class Collapse extends Phaser.Scene {
 
   private async finalizeCollapse(): Promise<void> {
     this.finalized = true;
-    this.tweens.add({ targets: this.time, timeScale: 1, duration: 500, ease: "Sine.easeOut" });
-    this.tweens.addCounter({
-      from: this.matter.world.engine.timing.timeScale,
-      to: 1,
-      duration: 500,
-      onUpdate: (tw) => {
-        this.matter.world.engine.timing.timeScale = tw.getValue() ?? 1;
-      },
-    });
-    this.tweens.add({ targets: [this.letterboxTop, this.letterboxBottom], alpha: 0, duration: 400 });
+    if (this.rumbling) {
+      sfxStopDebrisRumble();
+      this.rumbling = false;
+    }
+    for (const d of this.dustLoops) d.stop();
+    this.restoreTimeScale(500);
+    this.tweens.add({ targets: this.vignette, alpha: 0, duration: 400 });
 
     const finalSnapshot = this.tracked.map((t) => ({ id: t.id, x: t.img.x, y: t.img.y, angle: t.img.rotation }));
     const ticksElapsed = Math.round(this.elapsedMs / FIXED_DT_MS);

@@ -171,4 +171,47 @@ export function buildTextures(scene: Phaser.Scene): void {
     g.fillStyle(COLORS.cyan, 0.14);
     g.fillRect(0, 0, 4, 4);
   });
+
+  // ---- paper confetti chip (collapse spectacle) ----
+  bake(scene, "tex-confetti", 8, 5, (g) => {
+    g.fillStyle(COLORS.paper, 1);
+    g.fillRect(0, 0, 8, 5);
+    g.fillStyle(COLORS.cyanBright, 0.9);
+    g.fillRect(0, 0, 8, 1);
+    g.lineStyle(1, COLORS.ink, 0.5);
+    g.strokeRect(0.5, 0.5, 7, 4);
+  });
+
+  // ---- orange heat spark for danger zone / impact ----
+  bake(scene, "tex-heat", 8, 8, (g) => {
+    g.fillStyle(COLORS.plungerRed, 1);
+    g.fillCircle(4, 4, 3.5);
+    g.fillStyle(0xffb347, 0.9);
+    g.fillCircle(4, 4, 1.8);
+  });
+
+  // ---- speed-line streak (horizontal blur dash for chaos) ----
+  bake(scene, "tex-speedline", 48, 2, (g) => {
+    g.fillStyle(0xffffff, 1);
+    g.fillRect(0, 0, 48, 2);
+  });
+
+  // ---- soft radial vignette soft-pixel (tiled/scaled as overlay) ----
+  bake(scene, "tex-vignette", 64, 64, (g) => {
+    const c = 32;
+    for (let r = 32; r > 12; r -= 2) {
+      const t = (r - 12) / 20;
+      g.fillStyle(COLORS.ink, 0.08 * t);
+      g.fillCircle(c, c, r);
+    }
+  });
+
+  // ---- blast radius ring (1px ring, scaled to CHARGE_RADIUS*2) ----
+  bake(scene, "tex-radius-ring", 128, 128, (g) => {
+    const c = 64;
+    g.lineStyle(2, COLORS.plungerRed, 0.85);
+    g.strokeCircle(c, c, 60);
+    g.lineStyle(1, 0xffb347, 0.55);
+    g.strokeCircle(c, c, 52);
+  });
 }
