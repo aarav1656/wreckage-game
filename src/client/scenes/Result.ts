@@ -579,7 +579,7 @@ export class Result extends Phaser.Scene {
       .setInteractive({ useHandCursor: true })
       .on("pointerup", () => void this.copyBrag(Math.max(runAcc, bestToday), rank));
 
-    // Primary retry: improve best / clear next level
+    // Primary retry: same budget, chase accuracy
     const againLabel = next
       ? `[ TRY FOR ${next.label} ]`
       : stars < 3
@@ -598,7 +598,35 @@ export class Result extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(62)
       .setInteractive({ useHandCursor: true });
-    againBtn.on("pointerup", () => this.demolishAgain());
+    againBtn.on("pointerup", () => this.demolishAgain(store.chargeBudget || 3));
+
+    // Real levels: same tower, fewer charges
+    const l2 = this.add
+      .text(w / 2 - 72, shareY + 82, "[ L2 · 2 CHARGES ]", {
+        fontSize: "10px",
+        color: "#9fe8fb",
+        fontFamily: "monospace",
+        backgroundColor: "#0a1f33cc",
+        padding: { x: 8, y: 5 },
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(62)
+      .setInteractive({ useHandCursor: true });
+    l2.on("pointerup", () => this.demolishAgain(2));
+    const l3 = this.add
+      .text(w / 2 + 78, shareY + 82, "[ L3 · 1 CHARGE ]", {
+        fontSize: "10px",
+        color: "#ffb347",
+        fontFamily: "monospace",
+        backgroundColor: "#0a1f33cc",
+        padding: { x: 8, y: 5 },
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(62)
+      .setInteractive({ useHandCursor: true });
+    l3.on("pointerup", () => this.demolishAgain(1));
 
     this.add
       .text(w - 20, this.scale.height - 20, "[ LEADERBOARD ]", {
@@ -617,8 +645,8 @@ export class Result extends Phaser.Scene {
     );
   }
 
-  /** Practice loop: same daily building, new charge placement. */
-  private demolishAgain(): void {
+  /** Practice / next level: same daily building, optional charge budget. */
+  private demolishAgain(budget = 3): void {
     unlockSfx();
     const building = this.building ?? store.init?.building;
     if (!building) {
@@ -626,7 +654,14 @@ export class Result extends Phaser.Scene {
       return;
     }
     store.charges = [];
-    // Keep lastResult / style for scored day; practice re-runs stay local fun.
+    store.chargeBudget = Math.max(1, Math.min(3, budget));
+    toast(
+      store.chargeBudget === 1
+        ? "Level 3: one charge only. Surgical."
+        : store.chargeBudget === 2
+          ? "Level 2: two charges. Operator mode."
+          : "Level 1: three charges. Drop it clean."
+    );
     this.scene.start("ChargePlacement", { building });
   }
 

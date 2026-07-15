@@ -16,6 +16,12 @@ import { sfxChargePlace, sfxChargeSnap, sfxDetonateCountdown, unlockSfx } from "
 import { toast } from "../lib/ui";
 import type { CollapseData } from "./Collapse";
 
+/** Active charge budget for this run (level). Clamped to MAX_CHARGES. */
+function chargeBudget(): number {
+  const b = store.chargeBudget || MAX_CHARGES;
+  return Math.max(1, Math.min(MAX_CHARGES, Math.floor(b)));
+}
+
 export type ChargePlacementData = {
   building: Building;
 };
@@ -79,7 +85,7 @@ export class ChargePlacement extends Phaser.Scene {
     this.tipShown = false;
     this.dragPointer = undefined;
     this.baseCamZoom = this.cameras.main.zoom;
-    this.proGhostCharges = inventProGhostCharges(this.building, MAX_CHARGES);
+    this.proGhostCharges = inventProGhostCharges(this.building, chargeBudget());
 
     const b = this.building;
     renderBackdrop(this, b);
@@ -93,8 +99,25 @@ export class ChargePlacement extends Phaser.Scene {
     // unlock audio on first touch anywhere
     this.input.once("pointerdown", () => unlockSfx());
 
+    const budget = chargeBudget();
+    const levelLabel =
+      budget >= 3 ? "LEVEL 1 · ROOKIE" : budget === 2 ? "LEVEL 2 · OPERATOR" : "LEVEL 3 · MASTER";
     this.add
-      .text(this.scale.width / 2, 20, "PLACE UP TO 3 CHARGES", { fontSize: "13px", color: "#9fe8fb", fontFamily: "monospace" })
+      .text(this.scale.width / 2, 12, levelLabel, {
+        fontSize: "11px",
+        color: "#ffb347",
+        fontFamily: "monospace",
+        fontStyle: "bold",
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(30);
+    this.add
+      .text(this.scale.width / 2, 28, `PLACE UP TO ${budget} CHARGE${budget === 1 ? "" : "S"}`, {
+        fontSize: "13px",
+        color: "#9fe8fb",
+        fontFamily: "monospace",
+      })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(30);
@@ -147,7 +170,7 @@ export class ChargePlacement extends Phaser.Scene {
     // Friend/LB real charge ghost when available; else PRO HINT rings
     void this.hydrateRivalTarget().then(() => {
       if (this.proGhostCharges.length === 0) {
-        this.proGhostCharges = inventProGhostCharges(this.building, MAX_CHARGES);
+        this.proGhostCharges = inventProGhostCharges(this.building, chargeBudget());
       }
       this.drawProGhostHints(!!store.beatUsername, store.beatUsername ?? undefined);
     });
@@ -408,8 +431,8 @@ export class ChargePlacement extends Phaser.Scene {
       this.removeBundle(b);
     }
     const ghosts =
-      this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, MAX_CHARGES);
-    for (const g of ghosts.slice(0, MAX_CHARGES)) {
+      this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, chargeBudget());
+    for (const g of ghosts.slice(0, chargeBudget())) {
       this.tryAddMarker(g.x, g.y);
     }
     toast("Pro layout loaded. Drag to tweak, then HOLD TO DETONATE.");
@@ -480,7 +503,7 @@ export class ChargePlacement extends Phaser.Scene {
    * Translucent ghost outline: PRO HINT (synthetic) or REAL friend/rival charges.
    */
   private drawProGhostHints(isRealRival = false, rivalName?: string, rivalAcc?: number): void {
-    const ghosts = this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, MAX_CHARGES);
+    const ghosts = this.proGhostCharges.length > 0 ? this.proGhostCharges : inventProGhostCharges(this.building, chargeBudget());
     this.proGhostCharges = ghosts;
     if (ghosts.length === 0) return;
 
@@ -643,7 +666,7 @@ export class ChargePlacement extends Phaser.Scene {
   }
 
   private tryAddMarker(x: number, y: number): void {
-    if (store.charges.length >= MAX_CHARGES) return;
+    if (store.charges.length >= chargeBudget()) return;
     const clamped = this.clampToWorld(x, y);
     const charge: Charge = { x: clamped.x, y: clamped.y };
     store.charges.push(charge);
@@ -893,13 +916,13 @@ export class ChargePlacement extends Phaser.Scene {
   }
 
   private refreshCount(): void {
-    this.countReadout.setText(`${store.charges.length}/${MAX_CHARGES}`);
+    this.countReadout.setText(`${store.charges.length}/${chargeBudget()}`);
     const ready = store.charges.length >= 1;
     this.plunger.setAlpha(ready ? 1 : 0.4);
     if (!this.holdingPlunger && !this.detonating) {
       this.plungerLabel.setText(ready ? "HOLD TO DETONATE" : "PLACE A CHARGE");
     }
-    if (store.charges.length >= MAX_CHARGES && !this.tipShown && !this.detonating) {
+    if (store.charges.length >= chargeBudget() && !this.tipShown && !this.detonating) {
       this.tipShown = true;
       this.promptPlungerTip();
     }

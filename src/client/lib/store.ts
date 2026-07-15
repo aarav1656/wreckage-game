@@ -35,6 +35,11 @@ class Store {
   lastCollapseStyle: CollapseStyle | undefined;
   /** settle duration of last collapse (ms), for share/style re-derive */
   lastSettleMs = 0;
+  /**
+   * Charge budget for this run (true levels on the same daily tower):
+   * 3 = Rookie, 2 = Operator, 1 = Master. Default 3.
+   */
+  chargeBudget = 3;
 
   reset(): void {
     this.charges = [];
@@ -42,6 +47,7 @@ class Store {
     this.lastKeyframes = [];
     this.lastCollapseStyle = undefined;
     this.lastSettleMs = 0;
+    this.chargeBudget = 3;
   }
 }
 
