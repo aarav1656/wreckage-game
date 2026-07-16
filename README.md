@@ -1,101 +1,58 @@
 # WRECKAGE
 
-**Daily demolition. 3 charges. Drop the building inside the line.**
+**One tower. Everyone. Today. Drop it inside the line.**
 
-Devvit package name: **`wreckage-game`**
+WRECKAGE is a daily demolition game inside a Reddit post. The subreddit shares one procedurally built tower each UTC day. You place up to three charges, detonate, and watch a live Matter collapse. Accuracy ranks how much mass lands in the yellow footprint. Tomorrow the silhouette changes.
 
-WRECKAGE is the Phaser showcase: a procedurally generated multi-story building each UTC day, three explosive charges, and a live **Matter.js** collapse with staged wake, soft floor joints, debris ribbons, dual slow-mo, and multi-layer particles.
+## Why it hits
 
-Accuracy scoring ranks how much of the wreck lands in the target footprint.
+- **Phaser is the product.** Two hundred plus bodies, staged wake, floor chains, debris ribbons, dual slow-mo, particles, camera drama. The collapse is not a cutscene. It is the game.
+- **Shared daily seed.** Skill and spite scale on the same building as your neighbors.
+- **Real score.** Server recomputes accuracy from rest positions. Leaderboards mean something.
+- **Levels that hurt in a good way.** Same tower with three charges, then two, then one.
+- **Social hooks.** Post the collapse to comments. Dare a friend. Load real ghost placements from someone who already scored.
 
-## Play loop
+## The loop
 
-1. **Reveal** today's building and pulsing footprint.
-2. **Place** up to 3 charges (drag, radius preview, danger heat).
-3. **Detonate** (hold-to-confirm) and watch the structure fail.
-4. **Result:** accuracy %, rank, personal best, share brag line, tomorrow silhouette teaser.
-5. **Hook:** new building every day; chase top accuracy and streaks.
+1. Expand. Read the tower and the yellow landing zone.
+2. Place charges (or try the pro layout, or a rival ghost).
+3. Hold the plunger. Detonate. Watch Matter tear the structure down.
+4. Take stars, points, and rank. Post brag. Climb the board.
+5. Push L2 / L3 with fewer charges. Come back tomorrow for a new tower.
 
-## Stack
+## Built with
 
 | Layer | Tech |
 |-------|------|
-| Client | Phaser 4.2 + Matter (primary physics stage) |
-| Server | Hono, Redis, daily building generation, authoritative scoring |
-| Platform | Devvit Web |
+| Client | Phaser 4.2 + Matter physics |
+| Server | Hono, Redis, daily generation, authoritative scoring |
+| Shared | Building gen, scoring, replay codec, rewards |
 
-## Setup
+## Run it
 
 ```bash
-cd apps/wreckage
 npm install
 npx devvit login
-```
-
-Node **>= 22.2** required.
-
-## Develop and deploy
-
-```bash
 npm run type-check
-npm run build
 npm run test:wreckage
+npm run build
 npm run dev
 npx devvit upload
-# or npm run deploy
 ```
 
-Optional `dev.subreddit` in `devvit.json` for a fixed playtest sub (e.g. `wreckage_game_dev`).
-
-## Project layout
-
-```
-src/
-  client/
-    scenes/         # Boot, Preloader, BuildingReveal, ChargePlacement, Collapse, Result, Replay, Leaderboard
-    lib/            # textures, buildingView, digits, sfx, replayPlayer, net
-  server/
-    core/           # dailyBuilding, post, redis
-    routes/         # api, jobs, menu, triggers
-  shared/           # buildingGen, scoring, contract, replayCodec, types, constants
-public/assets/      # bg, logo, blueprint piece sheet
-tools/test-wreckage.ts
-```
-
-## Phaser highlights
-
-- 200+ dynamic bodies with **staged activation** (only charge-adjacent bodies start awake)
-- Soft **floor constraints** so structures tear as connected chains
-- Temporary **cloth-like debris ribbons** (Matter constraints, capped count)
-- Dual **slow-mo** tied to Matter `timeScale`
-- Camera punch, follow, settle choreography
-- Multi-layer particles (dust, sparks, confetti) and combo callouts
-
-Gameplay chip sizes always match physics; painted art is layered for polish.
-
-## Tests
-
-```bash
-npm run test:wreckage     # generator, scoring, replay packing (hundreds of assertions)
-npm run type-check
-npm run lint
-```
-
-## Spec
-
-[../../specs/WRECKAGE-SPEC.md](../../specs/WRECKAGE-SPEC.md)
+Node **>= 22.2**.
 
 ## Commands
 
-| Script | Description |
-|--------|-------------|
+| Command | What it does |
+|---------|----------------|
 | `npm run build` | Production bundles |
-| `npm run type-check` | `tsc --build` |
-| `npm run test:wreckage` | Logic / replay tests |
-| `npm run dev` | Playtest |
-| `npm run deploy` | Type-check + lint + upload |
-| `npm run launch` | Deploy + publish |
+| `npm run type-check` | TypeScript project build |
+| `npm run test:wreckage` | Generator, scoring, replay tests |
+| `npm run dev` | Devvit playtest |
+| `npm run deploy` | Type-check, lint, upload |
+| `npm run launch` | Deploy then publish |
 
 ## License
 
-BSD-3-Clause. Scaffolded from the official Devvit Phaser template.
+BSD-3-Clause.
