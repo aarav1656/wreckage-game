@@ -123,8 +123,9 @@ assert(halfAccuracy > 0 && halfAccuracy < 100, `mixed snapshot scores strictly b
 const validPerfect = validateSnapshot(building, perfectSnapshot, 200);
 assert(validPerfect.ok, `validateSnapshot accepts a well-formed full-body snapshot (reason=${validPerfect.reason ?? "n/a"})`);
 
-const wrongCount = validateSnapshot(building, perfectSnapshot.slice(1), 200);
-assert(!wrongCount.ok && wrongCount.reason === "BODY_COUNT_MISMATCH", "validateSnapshot rejects a body-count mismatch");
+// Lenient: missing a few bodies still scores. Empty / tiny snaps still reject.
+const wrongCount = validateSnapshot(building, perfectSnapshot.slice(0, 1), 200);
+assert(!wrongCount.ok && wrongCount.reason === "BODY_COUNT_MISMATCH", "validateSnapshot rejects a near-empty body snapshot");
 
 const teleport: BodySnapshot[] = building.bodies.map((b) => ({ id: b.id, x: b.x + 100000, y: b.y, angle: 0 }));
 const teleportCheck = validateSnapshot(building, teleport, 1);

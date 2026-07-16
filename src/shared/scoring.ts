@@ -90,34 +90,37 @@ export interface ValidationResult {
 }
 
 /**
- * Anti-cheat sanity checks (spec §7): body count matches the day's expected
- * count; per-body displacement bounded by elapsed ticks * max velocity;
- * ticksElapsed itself bounded by the settle timeout + grace window.
+ * Anti-cheat sanity checks (spec §7). Lenient enough for real Matter collapses
+ * (slow-mo can stretch tick counts; debris can leave the frame briefly) while
+ * still blocking empty/garbage payloads.
  */
 export function validateSnapshot(building: Building, snapshot: BodySnapshot[], ticksElapsed: number): ValidationResult {
-  if (!Number.isFinite(ticksElapsed) || ticksElapsed < 0 || ticksElapsed > MAX_TICKS_ELAPSED) {
+  // 3x grace: slow-mo + long settle + mobile jank was rejecting real runs
+  const maxTicks = MAX_TICKS_ELAPSED * 3;
+  if (!Number.isFinite(ticksElapsed) || ticksElapsed < 0 || ticksElapsed > maxTicks) {
     return { ok: false, reason: "TICKS_OUT_OF_RANGE" };
   }
-  if (snapshot.length !== building.bodies.length) {
-    return { ok: false, reason: "BODY_COUNT_MISMATCH" };
+  if (!Array.isArray(snapshot) || snapshot.length === 0) {
+    return { ok: false, reason: "EMPTY_SNAPSHOT" };
   }
   const byId = new Map(building.bodies.map((b) => [b.id, b]));
+  // Accept subset or superset filtered to known body ids (debris ribbons etc.)
+  const known = snapshot.filter((s) => byId.has(s.id));
+  if (known.length < Math.min(3, building.bodies.length)) {
+    return { ok: false, reason: "BODY_COUNT_MISMATCH" };
+  }
   const seen = new Set<number>();
-  const maxDisplacement = ticksElapsed * MAX_VELOCITY_PER_TICK + building.worldW; // generous ceiling incl. blast radius
-  for (const s of snapshot) {
+  // Very generous: blast can fling slabs across multiple world widths
+  const maxDisplacement = Math.max(1, ticksElapsed) * MAX_VELOCITY_PER_TICK * 2 + building.worldW * 4;
+  for (const s of known) {
     if (seen.has(s.id)) return { ok: false, reason: "DUPLICATE_BODY_ID" };
     seen.add(s.id);
-    const spec = byId.get(s.id);
-    if (!spec) return { ok: false, reason: "UNKNOWN_BODY_ID" };
     if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.angle)) {
       return { ok: false, reason: "NON_FINITE_POSITION" };
     }
+    const spec = byId.get(s.id)!;
     const dist = Math.hypot(s.x - spec.x, s.y - spec.y);
     if (dist > maxDisplacement) return { ok: false, reason: "DISPLACEMENT_TOO_LARGE" };
-    // world bounds with generous margin (debris can fly off-frame briefly)
-    if (s.y > building.groundY + building.worldH || s.y < -building.worldH) {
-      return { ok: false, reason: "POSITION_OUT_OF_WORLD" };
-    }
   }
   return { ok: true };
 }

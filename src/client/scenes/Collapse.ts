@@ -1267,7 +1267,6 @@ export class Collapse extends Phaser.Scene {
     try {
       const res = await api.detonate(body);
       store.lastResult = { ...res, localOnly: false };
-      // Prefer runAccuracy for the style stamp so this collapse is named honestly
       const stampAcc = res.runAccuracy ?? res.accuracy;
       style = assignCollapseStyle({
         accuracy: stampAcc,
@@ -1275,21 +1274,39 @@ export class Collapse extends Phaser.Scene {
         charges: this.charges,
       });
       store.lastCollapseStyle = style;
-      if (res.improved) {
-        store.init = {
-          ...init,
-          attempted: true,
-          myAccuracy: res.accuracy,
-          myRank: res.rank,
-          streak: res.streak,
-          attemptsToday: res.attemptsToday,
-          bestAccuracyEver: res.bestAccuracyEver,
-        };
-      }
+      store.init = {
+        ...init,
+        attempted: true,
+        myAccuracy: res.accuracy,
+        myRank: res.rank,
+        streak: res.streak,
+        attemptsToday: res.attemptsToday,
+        bestAccuracyEver: res.bestAccuracyEver,
+      };
     } catch (err) {
       console.error("[Collapse] detonate failed:", err);
-      toast("Could not submit rank. Showing your local score.");
-      // keep optimistic lastResult
+      const msg = err instanceof Error ? err.message : String(err);
+      // One retry with a fresh init date (fixes midnight / stale init races)
+      try {
+        const fresh = await api.init();
+        store.init = fresh;
+        const retry = await api.detonate({ ...body, date: fresh.date });
+        store.lastResult = { ...retry, localOnly: false };
+        store.init = {
+          ...fresh,
+          attempted: true,
+          myAccuracy: retry.accuracy,
+          myRank: retry.rank,
+          streak: retry.streak,
+          attemptsToday: retry.attemptsToday,
+          bestAccuracyEver: retry.bestAccuracyEver,
+        };
+        toast(`Ranked #${retry.rank > 0 ? retry.rank : "—"} · ${retry.accuracy}%`);
+      } catch (err2) {
+        console.error("[Collapse] detonate retry failed:", err2);
+        const msg2 = err2 instanceof Error ? err2.message : msg;
+        toast(`Local score ${localAccuracy}% (server: ${msg2.slice(0, 80)})`);
+      }
     }
 
     // Hold the style stamp long enough to read / clip, then Result

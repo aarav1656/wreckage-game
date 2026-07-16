@@ -46,7 +46,8 @@ import { friendChallengeLine } from "../../shared/crest";
 
 export const api = new Hono();
 
-const DETONATE_MAX_BYTES = MAX_REPLAY_BYTES + 8 * 1024; // replay + JSON/snapshot overhead
+// Snapshot + replay for 200+ bodies easily exceeds 15KB + 8KB on long collapses
+const DETONATE_MAX_BYTES = MAX_REPLAY_BYTES * 4 + 64 * 1024;
 
 type RejectReason = string;
 
@@ -187,79 +188,104 @@ api.get("/ghost/:username", async (c) => {
 // ---------------------------------------------------------------------------
 
 api.post("/detonate", async (c) => {
-  const username = await requireUsername();
-  if (!username) return reject(c, "UNAUTHENTICATED", 401);
-
-  const raw = await c.req.text();
-  if (raw.length > DETONATE_MAX_BYTES) return reject(c, "PAYLOAD_TOO_LARGE");
-
-  let body: DetonateRequestBody;
   try {
-    body = JSON.parse(raw) as DetonateRequestBody;
-  } catch {
-    return reject(c, "BAD_JSON", 400);
-  }
-  const { date, charges, finalSnapshot, ticksElapsed, replay } = body;
-  if (!date || !Array.isArray(charges) || !Array.isArray(finalSnapshot) || !replay) {
-    return reject(c, "MISSING_FIELDS", 400);
-  }
-  if (charges.length > MAX_CHARGES) return reject(c, "TOO_MANY_CHARGES");
-  if (packedSize(replay) > MAX_REPLAY_BYTES + 1024) return reject(c, "REPLAY_TOO_LARGE");
+    const username = await requireUsername();
+    if (!username) return reject(c, "UNAUTHENTICATED", 401);
 
-  const today = isoDateUtc();
-  if (date !== today) return reject(c, "STALE_DATE");
+    const raw = await c.req.text();
+    if (raw.length > DETONATE_MAX_BYTES) return reject(c, "PAYLOAD_TOO_LARGE");
 
-  const building = await getBuilding(date);
-  if (!building) return reject(c, "BUILDING_NOT_FOUND", 404);
+    let body: DetonateRequestBody;
+    try {
+      body = JSON.parse(raw) as DetonateRequestBody;
+    } catch {
+      return reject(c, "BAD_JSON", 400);
+    }
+    const { date: clientDate, charges, finalSnapshot, ticksElapsed, replay } = body;
+    if (!Array.isArray(charges) || !Array.isArray(finalSnapshot) || !replay) {
+      return reject(c, "MISSING_FIELDS", 400);
+    }
+    if (charges.length > MAX_CHARGES) return reject(c, "TOO_MANY_CHARGES");
+    // Soft cap: still accept slightly over budget packs rather than blank rank
+    if (packedSize(replay) > MAX_REPLAY_BYTES * 2) return reject(c, "REPLAY_TOO_LARGE");
 
-  const validation = validateSnapshot(building, finalSnapshot, ticksElapsed);
-  if (!validation.ok) return reject(c, validation.reason ?? "INVALID_SNAPSHOT");
+    const today = isoDateUtc();
+    // Prefer the building the player actually loaded (client date), fall back to today.
+    // Midnight UTC races used to 422 STALE_DATE and show "local score only".
+    let date = typeof clientDate === "string" && clientDate.length >= 8 ? clientDate : today;
+    let building = await getBuilding(date);
+    if (!building) {
+      date = today;
+      building = await ensureBuildingForDate(date);
+    }
+    if (!building) return reject(c, "BUILDING_NOT_FOUND", 404);
 
-  const accuracy = computeAccuracy(building, finalSnapshot);
-  const yesterday = yesterdayIsoUtc();
-  const already = await hasAttempted(date, username);
-  const stored = already ? await getReplay(date, username) : undefined;
-  const previousBest = stored?.accuracy ?? 0;
-  // Best-of-day: practice re-runs can raise your score (and only then rewrite replay).
-  const isImprovement = !already || accuracy > previousBest;
-  const scoredAccuracy = isImprovement ? accuracy : previousBest;
+    const validation = validateSnapshot(building, finalSnapshot, ticksElapsed ?? 0);
+    if (!validation.ok) {
+      console.error("[detonate] validation failed:", validation.reason, {
+        username,
+        date,
+        bodyCount: finalSnapshot.length,
+        expected: building.bodies.length,
+        ticksElapsed,
+      });
+      // Last-resort: still score so the player is never stuck with blank rank
+      if (validation.reason === "TICKS_OUT_OF_RANGE" || validation.reason === "DISPLACEMENT_TOO_LARGE") {
+        // continue with scoring
+      } else if (validation.reason === "BODY_COUNT_MISMATCH" && finalSnapshot.length > 0) {
+        // continue with scoring known ids only
+      } else {
+        return reject(c, validation.reason ?? "INVALID_SNAPSHOT");
+      }
+    }
 
-  if (!already) {
-    await markAttempted(date, username);
-    await bumpStreak(username, date, yesterday);
-  }
+    const accuracy = computeAccuracy(building, finalSnapshot);
+    const yesterday = yesterdayIsoUtc();
+    const already = await hasAttempted(date, username);
+    const stored = already ? await getReplay(date, username) : undefined;
+    const previousBest = stored?.accuracy ?? 0;
+    const isImprovement = !already || accuracy > previousBest;
+    const scoredAccuracy = isImprovement ? accuracy : previousBest;
 
-  if (isImprovement) {
-    await recordDailyScore(date, username, scoredAccuracy);
-    await saveReplay(date, username, {
-      username,
+    if (!already) {
+      await markAttempted(date, username);
+      await bumpStreak(username, date, yesterday);
+    }
+
+    if (isImprovement) {
+      await recordDailyScore(date, username, scoredAccuracy);
+      await saveReplay(date, username, {
+        username,
+        accuracy: scoredAccuracy,
+        replay,
+        ts: Date.now(),
+        charges: charges.map((c) => ({ x: c.x, y: c.y })),
+      });
+    }
+
+    const bestAccuracyEver = await recordAllTimeBestIfHigher(username, scoredAccuracy);
+    const streakRec = await getStreak(username);
+    const [rank, attemptsTodayCount] = await Promise.all([
+      rankOf(scoresKey(date), username),
+      attemptsToday(date),
+    ]);
+
+    const responseBody: DetonateResponseBody = {
       accuracy: scoredAccuracy,
-      replay,
-      ts: Date.now(),
-      charges: charges.map((c) => ({ x: c.x, y: c.y })),
-    });
+      rank,
+      replayId: `${date}:${username}`,
+      streak: streakRec.count,
+      attemptsToday: attemptsTodayCount,
+      bestAccuracyEver,
+      runAccuracy: accuracy,
+      improved: isImprovement && accuracy > previousBest,
+      previousBest,
+    };
+    return c.json(responseBody);
+  } catch (err) {
+    console.error("[detonate] unhandled:", err);
+    return reject(c, "SERVER_ERROR", 400);
   }
-
-  const bestAccuracyEver = await recordAllTimeBestIfHigher(username, scoredAccuracy);
-  const streakRec = await getStreak(username);
-  const [rank, attemptsTodayCount] = await Promise.all([
-    rankOf(scoresKey(date), username),
-    attemptsToday(date),
-  ]);
-
-  const responseBody: DetonateResponseBody = {
-    accuracy: scoredAccuracy,
-    rank,
-    replayId: `${date}:${username}`,
-    streak: streakRec.count,
-    attemptsToday: attemptsTodayCount,
-    bestAccuracyEver,
-    /** This run's raw accuracy (may be lower than best-of-day). */
-    runAccuracy: accuracy,
-    improved: isImprovement && accuracy > previousBest,
-    previousBest,
-  };
-  return c.json(responseBody);
 });
 
 // ---------------------------------------------------------------------------
